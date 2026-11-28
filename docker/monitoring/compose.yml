@@ -1,0 +1,64 @@
+services:
+  grafana:
+    image: grafana/grafana:11
+    container_name: monitoring-grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GF_SECURITY_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      prometheus:
+        condition: service_started
+
+  prometheus:
+    image: prom/prometheus:v3
+    container_name: monitoring-prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:2.5.12
+    container_name: monitoring-uptime-kuma
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    volumes:
+      - kuma-data:/app/data
+    depends_on:
+      kuma-setup:
+        condition: service_completed_successfully
+
+  # One-shot provisioning: create Kuma's schema, seed the Immich and
+  # FileBrowser monitors, and disable Kuma's own login (no browser setup).
+  kuma-setup:
+    image: louislam/uptime-kuma:2.5.12
+    container_name: monitoring-kuma-setup
+    restart: "no"
+    environment:
+      - CLOUD_STORAGE_IP=${CLOUD_STORAGE_IP}
+    volumes:
+      - kuma-data:/app/data
+      - ./kuma-setup.sh:/kuma-setup.sh:ro
+      - ./kuma-monitors.sql:/kuma-monitors.sql:ro
+    entrypoint:
+      - /bin/sh
+      - /kuma-setup.sh
+
+volumes:
+  grafana-data:
+  prometheus-data:
+  kuma-data:

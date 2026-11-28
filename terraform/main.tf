@@ -41,6 +41,20 @@ locals {
   vm_ipv4_gateway    = local.cfg.cloud_storage.network.gateway
   deploy_user        = local.cfg.access.deploy_user
   bootstrap_user     = local.cfg.cloud_storage.bootstrap_user
+
+  monitoring_id          = local.cfg.monitoring.id
+  monitoring_name        = local.cfg.monitoring.name
+  monitoring_datastore   = local.cfg.monitoring.datastore
+  monitoring_ipv4        = local.cfg.monitoring.ip
+  monitoring_cpu         = local.cfg.monitoring.cpu_cores
+  monitoring_memory      = local.cfg.monitoring.memory_mb
+  monitoring_disk_gb     = local.cfg.monitoring.disk_gb
+  monitoring_deploy_path = local.cfg.monitoring.deploy.path
+
+  admin_authorized_keys = [
+    for key_file in fileset("${path.module}/../config/ssh/admin", "*.pub") :
+    trimspace(file("${path.module}/../config/ssh/admin/${key_file}"))
+  ]
 }
 
 resource "proxmox_virtual_environment_vm" "template" {
@@ -135,6 +149,76 @@ resource "proxmox_virtual_environment_vm" "cloud_storage" {
       username = local.bootstrap_user
       keys     = [var.vm_deploy_ssh_public_key]
       password = var.vm_deploy_password
+    }
+  }
+}
+
+# Debian template for the unprivileged monitoring LXC.
+resource "proxmox_virtual_environment_download_file" "lxc_template" {
+  content_type = "vztmpl"
+  datastore_id = local.vm_image_datastore
+  node_name    = local.proxmox_node
+  url          = "http://download.proxmox.com/images/system/debian-12-standard_12.12-1_amd64.tar.zst"
+  file_name    = "debian-12-standard_12.12-1_amd64.tar.zst"
+  overwrite    = true
+}
+
+# Unprivileged monitoring LXC: Grafana, Prometheus, and Uptime Kuma in Docker.
+resource "proxmox_virtual_environment_container" "monitoring" {
+  node_name     = local.proxmox_node
+  vm_id         = local.monitoring_id
+  unprivileged  = true
+  started       = true
+  start_on_boot = true
+
+  # Docker inside an unprivileged LXC needs nested containers, keyctl, and fuse.
+  features {
+    nesting = true
+    keyctl  = true
+    fuse    = true
+  }
+
+  operating_system {
+    template_file_id = proxmox_virtual_environment_download_file.lxc_template.id
+    type             = "debian"
+  }
+
+  cpu {
+    cores = local.monitoring_cpu
+  }
+
+  memory {
+    dedicated = local.monitoring_memory
+    swap      = 0
+  }
+
+  disk {
+    datastore_id = local.monitoring_datastore
+    size         = local.monitoring_disk_gb
+  }
+
+  network_interface {
+    name   = "eth0"
+    bridge = var.vm_network_bridge
+  }
+
+  initialization {
+    hostname = local.monitoring_name
+
+    dns {
+      servers = [local.vm_ipv4_gateway, "1.1.1.1"]
+    }
+
+    ip_config {
+      ipv4 {
+        address = "${local.monitoring_ipv4}/${local.vm_ipv4_cidr}"
+        gateway = local.vm_ipv4_gateway
+      }
+    }
+
+    # Root SSH key for provisioning; the CD pipeline uses the deploy key.
+    user_account {
+      keys = concat([var.vm_deploy_ssh_public_key], local.admin_authorized_keys)
     }
   }
 }
