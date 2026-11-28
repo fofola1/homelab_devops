@@ -232,11 +232,11 @@ resource "proxmox_virtual_environment_container" "monitoring" {
   started       = true
   start_on_boot = true
 
-  # Docker inside an unprivileged LXC needs nested containers, keyctl, and fuse.
+  # Docker inside an unprivileged LXC needs nested containers. keyctl/fuse
+  # would help, but Proxmox restricts those feature flags to root@pam, so we
+  # enable only nesting (allowed for the deploy API user); Docker still runs.
   features {
     nesting = true
-    keyctl  = true
-    fuse    = true
   }
 
   operating_system {
