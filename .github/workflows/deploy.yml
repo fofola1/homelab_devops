@@ -320,6 +320,7 @@ jobs:
                   echo "cloud_storage_bootstrap_user=$(yq '.cloud_storage.bootstrap_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
                   echo "cloud_storage_gateway=$(yq '.cloud_storage.network.gateway' config/infra.yaml)" >> "$GITHUB_OUTPUT"
                   echo "monitoring_host_ip=$(yq '.monitoring.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
+                  echo "playground_host_ip=$(yq '.playground.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
             - name: "Run Ansible Playbook"
               env:
                   ANSIBLE_HOST_KEY_CHECKING: "true"
@@ -331,6 +332,7 @@ jobs:
                   CLOUD_STORAGE_BOOTSTRAP_USER: ${{ steps.infra.outputs.cloud_storage_bootstrap_user }}
                   CLOUD_STORAGE_GATEWAY: ${{ steps.infra.outputs.cloud_storage_gateway }}
                   MONITORING_HOST_IP: ${{ steps.infra.outputs.monitoring_host_ip }}
+                  PLAYGROUND_HOST_IP: ${{ steps.infra.outputs.playground_host_ip }}
                   CLOUD_STORAGE_DEPLOY_SSH_KEY: ${{ secrets.CLOUD_STORAGE_DEPLOY_SSH_KEY }}
                   VM_ROOT_PASSWORD_HASH: ${{ secrets.VM_ROOT_PASSWORD_HASH }}
                   PROXMOX_KNOWN_HOSTS: ${{ secrets.PROXMOX_KNOWN_HOSTS }}
@@ -438,6 +440,20 @@ jobs:
                       -a 'timeout=300' "${ansible_common_args[@]}"
                   ansible-playbook -i ansible/inventory/proxmox.yml --limit monitoring_hosts \
                       "${ansible_common_args[@]}" ansible/monitoring.yml
+                  # Standalone playground VM: install Docker. Reachable via the same jump host.
+                  for _ in $(seq 1 60); do
+                      playground_known_hosts=$(ssh "${ssh_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" \
+                          "ssh-keyscan -T 5 -H '${PLAYGROUND_HOST_IP}' 2>/dev/null" || true)
+                      if [[ -n "${playground_known_hosts}" ]]; then
+                          printf '%s\n' "${playground_known_hosts}" >> ~/.ssh/known_hosts
+                          break
+                      fi
+                      sleep 5
+                  done
+                  ansible playground_hosts -i ansible/inventory/proxmox.yml -m wait_for_connection \
+                      -a 'timeout=300' "${ansible_common_args[@]}"
+                  ansible-playbook -i ansible/inventory/proxmox.yml --limit playground_hosts \
+                      "${ansible_common_args[@]}" ansible/playground.yml
 
     docker:
         name: "4. Deploy Docker Workloads"

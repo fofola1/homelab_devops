@@ -1,0 +1,55 @@
+---
+- name: Configure the Playground VM
+  hosts: playground_hosts
+  become: true
+  become_method: community.general.doas
+  gather_facts: true
+
+  vars_files:
+    - ../config/infra.yaml
+
+  pre_tasks:
+    - name: Wait for cloud-init to finish
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+      failed_when: false
+
+  tasks:
+    - name: Configure DNS resolvers
+      ansible.builtin.copy:
+        dest: /etc/resolv.conf
+        mode: "0644"
+        content: |
+          nameserver {{ cloud_storage.network.gateway }}
+          nameserver 1.1.1.1
+
+    - name: Install base packages
+      ansible.builtin.package:
+        name:
+          - ca-certificates
+          - curl
+          - python3
+        state: present
+        update_cache: true
+
+    - name: Install Docker Engine and Compose
+      ansible.builtin.package:
+        name:
+          - docker
+          - docker-cli-compose
+        state: present
+        update_cache: true
+
+    - name: Enable the Docker service
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Verify Docker installation
+      ansible.builtin.command: docker version
+      changed_when: false
+
+    - name: Verify Docker Compose installation
+      ansible.builtin.command: docker compose version
+      changed_when: false

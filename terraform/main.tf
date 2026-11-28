@@ -55,6 +55,13 @@ locals {
     for key_file in fileset("${path.module}/../config/ssh/admin", "*.pub") :
     trimspace(file("${path.module}/../config/ssh/admin/${key_file}"))
   ]
+
+  playground_id      = local.cfg.playground.id
+  playground_name    = local.cfg.playground.name
+  playground_ipv4    = local.cfg.playground.ip
+  playground_cpu     = local.cfg.playground.cpu_cores
+  playground_memory  = local.cfg.playground.memory_mb
+  playground_disk_gb = local.cfg.playground.disk_gb
 }
 
 resource "proxmox_virtual_environment_vm" "template" {
@@ -145,6 +152,60 @@ resource "proxmox_virtual_environment_vm" "cloud_storage" {
     }
 
     # The image user has a working doas rule; Ansible bootstraps the deploy user from it.
+    user_account {
+      username = local.bootstrap_user
+      keys     = [var.vm_deploy_ssh_public_key]
+      password = var.vm_deploy_password
+    }
+  }
+}
+
+# Standalone scratch VM. Same template and network as cloud_storage; no shared
+# storage. Ansible installs Docker.
+resource "proxmox_virtual_environment_vm" "playground" {
+  name      = local.playground_name
+  node_name = local.proxmox_node
+  vm_id     = local.playground_id
+
+  clone {
+    datastore_id = local.vm_datastore
+    vm_id        = proxmox_virtual_environment_vm.template.vm_id
+    full         = true
+  }
+
+  cpu {
+    cores = local.playground_cpu
+  }
+
+  memory {
+    dedicated = local.playground_memory
+  }
+
+  disk {
+    datastore_id = local.vm_datastore
+    interface    = "scsi0"
+    size         = local.playground_disk_gb
+  }
+
+  network_device {
+    bridge = var.vm_network_bridge
+  }
+
+  initialization {
+    datastore_id = local.vm_datastore
+
+    dns {
+      servers = [local.vm_ipv4_gateway, "1.1.1.1"]
+    }
+
+    ip_config {
+      ipv4 {
+        address = "${local.playground_ipv4}/${local.vm_ipv4_cidr}"
+        gateway = local.vm_ipv4_gateway
+      }
+    }
+
+    # The image user has a working doas rule; Ansible bootstraps from it.
     user_account {
       username = local.bootstrap_user
       keys     = [var.vm_deploy_ssh_public_key]

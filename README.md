@@ -8,7 +8,7 @@ Terraform provisions a cloud image template and a cloud storage VM on Proxmox, A
 | --- | --- |
 | `.github/workflows/` | CI validation and the CD deployment pipeline. |
 | `terraform/` | Proxmox provider, template profile, VM definition. |
-| `ansible/` | Playbook and inventory that configure the Cloud Storage VM. |
+| `ansible/` | Playbooks and inventory that configure the Cloud Storage VM, the Playground VM, and the monitoring LXC. |
 | `docker/` | Compose stack that is copied to the VM; `docker/monitoring/` is a second stack on the monitoring LXC. |
 | `config/` | Committed infrastructure configuration and administrator public keys (Proxmox node, ZFS pool, Cloud Storage VM, access accounts). |
 | `scripts/` | Terraform-state, known-hosts, and Proxmox setup helpers. |

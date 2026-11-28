@@ -13,3 +13,11 @@ output "monitoring_host_ip" {
 output "monitoring_host_name" {
   value = local.monitoring_name
 }
+
+output "playground_host_ip" {
+  value = local.playground_ipv4
+}
+
+output "playground_host_name" {
+  value = local.playground_name
+}
