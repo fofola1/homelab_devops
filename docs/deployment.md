@@ -95,7 +95,7 @@ The cloud storage VM gets a static address, so cloud-init does not learn DNS fro
 
 ## Monitoring LXC
 
-An unprivileged Debian LXC container named `monitoring` runs Grafana, Prometheus, and Uptime Kuma in Docker. Settings live in the `monitoring` block of `config/infra.yaml`: `id`, `name`, `datastore`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`, `deploy.path`. It uses the cloud storage VM's subnet, gateway, CIDR, network bridge, and cloud image datastore. Docker inside unprivileged LXC needs `nesting`, `keyctl`, and `fuse`, which Terraform enables.
+An unprivileged Debian LXC container named `monitoring` runs Grafana, Prometheus, and Uptime Kuma in Docker. Settings live in the `monitoring` block of `config/infra.yaml`: `id`, `name`, `datastore`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`, `deploy.path`. It uses the cloud storage VM's subnet, gateway, CIDR, network bridge, and cloud image datastore. Docker inside unprivileged LXC needs `nesting`, which Terraform enables; `keyctl`/`fuse` would help but Proxmox restricts those feature flags to `root@pam`. Compose v2 is installed as a CLI plugin.
 
 The CD Ansible stage installs Docker Engine and the Compose plugin, copies `docker/monitoring/` to `monitoring.deploy.path`, writes `.env` (`CLOUD_STORAGE_IP`, `GF_SECURITY_ADMIN_USER`, `GF_SECURITY_ADMIN_PASSWORD`), pulls images, and runs `docker compose up -d`. Reachable over SSH as `root` through the Proxmox jump host with the `CLOUD_STORAGE_DEPLOY_SSH_KEY` key. Ports: Grafana `3000`, Prometheus `9090`, Uptime Kuma `3001`.
 

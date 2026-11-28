@@ -30,7 +30,7 @@ SSH access is key-only and split by role. Root is reserved for console access.
 | --- | --- | --- |
 | `root` | Proxmox host and VMs | Console/noVNC only; SSH root login is disabled. Keep the password offline. |
 | `admin` (from `access.admin_user`) | Proxmox host and VMs | Human administrator. Multiple public keys from `config/ssh/admin/`, full sudo. |
-| `deployer` (from `access.deploy_user`) | Proxmox host | Automation. One key from `PROXMOX_DEPLOY_SSH_KEY`, no sudo, TCP forwarding to the VM only. |
+| `deployer` (from `access.deploy_user`) | Proxmox host | Automation. One key from `PROXMOX_DEPLOY_SSH_KEY`, no sudo, TCP forwarding allowed (`PermitOpen any`), no TTY. |
 | `deployer` (from `access.deploy_user`) | Cloud Storage VM | Automation. One key from `CLOUD_STORAGE_DEPLOY_SSH_KEY`, passwordless sudo and Docker group for provisioning. |
 
 Administrator public keys are committed because they are not secrets. Private keys stay on your machines. The two automation keys are separate, so rotating one never affects the other or your own access.
