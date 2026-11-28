@@ -6,6 +6,14 @@ output "cloud_storage_host_name" {
   value = var.vm_name
 }
 
+output "monitoring_host_ip" {
+  value = local.monitoring_ipv4
+}
+
+output "monitoring_host_name" {
+  value = local.monitoring_name
+}
+
 output "playground_host_ip" {
   value = local.playground_ipv4
 }

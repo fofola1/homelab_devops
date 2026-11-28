@@ -62,3 +62,19 @@ playground:
   cpu_cores: 2
   memory_mb: 4096
   disk_gb: 32
+
+# Monitoring LXC. Unprivileged Debian container running Grafana, Prometheus,
+# and Uptime Kuma in Docker. Pre-provisioned to check Immich and FileBrowser on
+# cloud_storage; no browser setup needed.
+monitoring:
+  id: 122
+  name: "monitoring"
+  datastore: "local-lvm"
+  ip: "10.10.10.40"
+  # Reuse cloud_storage networking: same subnet, gateway, CIDR, and bridge.
+  cpu_cores: 2
+  memory_mb: 4096
+  disk_gb: 16
+  deploy:
+    path: "/opt/monitoring"
+

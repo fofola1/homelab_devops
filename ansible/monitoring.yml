@@ -1,0 +1,101 @@
+---
+- name: Configure the Monitoring LXC
+  hosts: monitoring_hosts
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../config/infra.yaml
+
+  pre_tasks:
+    - name: Verify the deployment settings are configured
+      ansible.builtin.assert:
+        that:
+          - monitoring.deploy.path | length > 0
+          - cloud_storage.network.gateway | length > 0
+          - cloud_storage.network.ip | length > 0
+        fail_msg: >-
+          The monitoring deploy path, cloud storage gateway, and cloud storage
+          IP must be configured in config/infra.yaml.
+
+  tasks:
+    - name: Configure DNS resolvers
+      ansible.builtin.copy:
+        dest: /etc/resolv.conf
+        mode: "0644"
+        content: |
+          nameserver {{ cloud_storage.network.gateway }}
+          nameserver 1.1.1.1
+
+    - name: Install base packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install Docker Engine and Compose
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+        state: present
+        update_cache: true
+
+    - name: Enable the Docker service
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create the monitoring deployment directory
+      ansible.builtin.file:
+        path: "{{ monitoring.deploy.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy the monitoring compose stack
+      ansible.builtin.copy:
+        src: ../docker/monitoring/
+        dest: "{{ monitoring.deploy.path }}/"
+        mode: preserve
+
+    - name: Write the monitoring environment file
+      ansible.builtin.copy:
+        dest: "{{ monitoring.deploy.path }}/.env"
+        mode: "0644"
+        content: |
+          CLOUD_STORAGE_IP={{ cloud_storage.network.ip }}
+          GF_SECURITY_ADMIN_USER={{ access.admin_user }}
+          GF_SECURITY_ADMIN_PASSWORD={{ monitoring_grafana_admin_password | default('admin') }}
+
+    - name: Pull monitoring images
+      ansible.builtin.command: docker compose pull
+      args:
+        chdir: "{{ monitoring.deploy.path }}"
+      changed_when: true
+
+    - name: Start the monitoring stack
+      ansible.builtin.command: docker compose up -d --remove-orphans
+      args:
+        chdir: "{{ monitoring.deploy.path }}"
+      changed_when: true
+
+    - name: Show monitoring stack status
+      ansible.builtin.command: docker compose ps
+      args:
+        chdir: "{{ monitoring.deploy.path }}"
+      changed_when: false
+      register: monitoring_ps
+
+    - name: Print monitoring stack status
+      ansible.builtin.debug:
+        var: monitoring_ps.stdout_lines
+
+    - name: Verify Docker installation
+      ansible.builtin.command: docker version
+      changed_when: false

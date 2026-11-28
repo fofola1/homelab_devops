@@ -51,6 +51,7 @@ jobs:
                       ansible:
                           - 'ansible/**'
                           - 'config/**'
+                          - 'docker/monitoring/**'
                       docker:
                           - 'docker/**'
 
@@ -318,6 +319,7 @@ jobs:
                   echo "cloud_storage_deploy_path=$(yq '.cloud_storage.deploy.path' config/infra.yaml)" >> "$GITHUB_OUTPUT"
                   echo "cloud_storage_bootstrap_user=$(yq '.cloud_storage.bootstrap_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
                   echo "cloud_storage_gateway=$(yq '.cloud_storage.network.gateway' config/infra.yaml)" >> "$GITHUB_OUTPUT"
+                  echo "monitoring_host_ip=$(yq '.monitoring.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
                   echo "playground_host_ip=$(yq '.playground.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
             - name: "Run Ansible Playbook"
               env:
@@ -329,6 +331,7 @@ jobs:
                   CLOUD_STORAGE_DEPLOY_PATH: ${{ steps.infra.outputs.cloud_storage_deploy_path }}
                   CLOUD_STORAGE_BOOTSTRAP_USER: ${{ steps.infra.outputs.cloud_storage_bootstrap_user }}
                   CLOUD_STORAGE_GATEWAY: ${{ steps.infra.outputs.cloud_storage_gateway }}
+                  MONITORING_HOST_IP: ${{ steps.infra.outputs.monitoring_host_ip }}
                   PLAYGROUND_HOST_IP: ${{ steps.infra.outputs.playground_host_ip }}
                   CLOUD_STORAGE_DEPLOY_SSH_KEY: ${{ secrets.CLOUD_STORAGE_DEPLOY_SSH_KEY }}
                   VM_ROOT_PASSWORD_HASH: ${{ secrets.VM_ROOT_PASSWORD_HASH }}
@@ -422,6 +425,21 @@ jobs:
                       -a 'cloud-init status --long' "${ansible_common_args[@]}" || true
                   ansible-playbook -i ansible/inventory/proxmox.yml --limit cloud_storage_hosts \
                       "${ansible_common_args[@]}" ansible/site.yml
+                  # Monitoring LXC: Grafana, Prometheus, and Uptime Kuma in Docker.
+                  monitoring_known_hosts=
+                  for _ in $(seq 1 60); do
+                      monitoring_known_hosts=$(ssh "${ssh_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" \
+                          "ssh-keyscan -T 5 -H '${MONITORING_HOST_IP}' 2>/dev/null" || true)
+                      if [[ -n "${monitoring_known_hosts}" ]]; then
+                          printf '%s\n' "${monitoring_known_hosts}" >> ~/.ssh/known_hosts
+                          break
+                      fi
+                      sleep 5
+                  done
+                  ansible monitoring_hosts -i ansible/inventory/proxmox.yml -m wait_for_connection \
+                      -a 'timeout=300' "${ansible_common_args[@]}"
+                  ansible-playbook -i ansible/inventory/proxmox.yml --limit monitoring_hosts \
+                      "${ansible_common_args[@]}" ansible/monitoring.yml
                   # Standalone playground VM: install Docker. Reachable via the same jump host.
                   for _ in $(seq 1 60); do
                       playground_known_hosts=$(ssh "${ssh_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" \
