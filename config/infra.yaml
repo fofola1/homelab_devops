@@ -51,3 +51,14 @@ cloud_storage:
     # Requires virtiofs devices on the VM and matching shares on the host;
     # leave false to keep those paths on the VM's own disk.
     virtiofs_shares: false
+
+# Standalone scratch VM. Same Alpine cloud template as cloud_storage; Ansible
+# installs Docker. No shared storage is mounted.
+playground:
+  id: 121
+  name: "playground"
+  # Reuse cloud_storage networking: same subnet, gateway, and CIDR.
+  ip: "10.10.10.39"
+  cpu_cores: 2
+  memory_mb: 4096
+  disk_gb: 32

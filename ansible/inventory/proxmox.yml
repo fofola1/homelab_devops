@@ -10,3 +10,8 @@ all:
         proxmox:
           ansible_host: "{{ lookup('env', 'TS_PROXMOX_HOSTNAME') }}"
           ansible_user: "{{ lookup('env', 'PROXMOX_DEPLOY_USER') }}"
+    playground_hosts:
+      hosts:
+        playground_vm:
+          ansible_host: "{{ lookup('env', 'PLAYGROUND_HOST_IP') }}"
+          ansible_user: alpine
