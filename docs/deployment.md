@@ -107,6 +107,6 @@ Out of the box, no browser setup is needed:
 
 ## Playground VM
 
-A standalone scratch VM named `playground` is provisioned from the same cloud template as the Cloud Storage VM. Settings live in the `playground` block of `config/infra.yaml`: `id`, `name`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`. It uses the cloud storage VM's subnet, gateway, CIDR, datastores, and network bridge. No shared storage is mounted.
+A standalone scratch VM named `playground` is provisioned from a pre-existing Debian cloud template already on the Proxmox node (not the managed `cloud_storage` template). Settings live in the `playground` block of `config/infra.yaml`: `id`, `name`, `template_vm_id`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`; `template_vm_id` is the VMID of the Debian cloud template (default `9000`). It uses the cloud storage VM's subnet, gateway, CIDR, datastores, and network bridge. No shared storage is mounted.
 
-The CD Ansible stage installs Docker Engine and the Compose plugin on it, connecting as the `cloud_storage.bootstrap_user` image account (`alpine`) with the `CLOUD_STORAGE_DEPLOY_SSH_KEY` key injected by Terraform. The VM is reachable through the same Proxmox SSH jump host as the Cloud Storage VM. Nothing is deployed to it beyond Docker.
+The CD Ansible stage installs Docker Engine and the Compose v2 plugin on it, connecting as the Debian cloud-init account (`debian`, passwordless sudo) with the `CLOUD_STORAGE_DEPLOY_SSH_KEY` key injected by Terraform. The VM is reachable through the same Proxmox SSH jump host as the Cloud Storage VM. Nothing is deployed to it beyond Docker.

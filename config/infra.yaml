@@ -52,11 +52,14 @@ cloud_storage:
     # leave false to keep those paths on the VM's own disk.
     virtiofs_shares: false
 
-# Standalone scratch VM. Same Alpine cloud template as cloud_storage; Ansible
+# Standalone scratch VM. Cloned from a pre-existing Debian cloud template on
+# Proxmox (template_vm_id; not the managed cloud_storage template); Ansible
 # installs Docker. No shared storage is mounted.
 playground:
   id: 121
   name: "playground"
+  # VMID of a Debian cloud template already present on the Proxmox node.
+  template_vm_id: 9000
   # Reuse cloud_storage networking: same subnet, gateway, and CIDR.
   ip: "10.10.10.39"
   cpu_cores: 2

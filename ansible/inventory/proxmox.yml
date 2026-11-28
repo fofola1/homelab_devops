@@ -19,4 +19,4 @@ all:
       hosts:
         playground_vm:
           ansible_host: "{{ lookup('env', 'PLAYGROUND_HOST_IP') }}"
-          ansible_user: alpine
+          ansible_user: debian

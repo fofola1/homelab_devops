@@ -56,12 +56,14 @@ locals {
     trimspace(file("${path.module}/../config/ssh/admin/${key_file}"))
   ]
 
-  playground_id      = local.cfg.playground.id
-  playground_name    = local.cfg.playground.name
-  playground_ipv4    = local.cfg.playground.ip
-  playground_cpu     = local.cfg.playground.cpu_cores
-  playground_memory  = local.cfg.playground.memory_mb
-  playground_disk_gb = local.cfg.playground.disk_gb
+  playground_id             = local.cfg.playground.id
+  playground_name           = local.cfg.playground.name
+  playground_ipv4           = local.cfg.playground.ip
+  playground_cpu            = local.cfg.playground.cpu_cores
+  playground_memory         = local.cfg.playground.memory_mb
+  playground_disk_gb        = local.cfg.playground.disk_gb
+  playground_template_vm_id = local.cfg.playground.template_vm_id
+  playground_bootstrap_user = "debian"
 }
 
 resource "proxmox_virtual_environment_vm" "template" {
@@ -160,8 +162,9 @@ resource "proxmox_virtual_environment_vm" "cloud_storage" {
   }
 }
 
-# Standalone scratch VM. Same template and network as cloud_storage; no shared
-# storage. Ansible installs Docker.
+# Standalone scratch VM. Cloned from a pre-existing Debian cloud template on
+# Proxmox (not the managed cloud_storage template); no shared storage. Ansible
+# installs Docker.
 resource "proxmox_virtual_environment_vm" "playground" {
   name      = local.playground_name
   node_name = local.proxmox_node
@@ -169,7 +172,7 @@ resource "proxmox_virtual_environment_vm" "playground" {
 
   clone {
     datastore_id = local.vm_datastore
-    vm_id        = proxmox_virtual_environment_vm.template.vm_id
+    vm_id        = local.playground_template_vm_id
     full         = true
   }
 
@@ -207,7 +210,7 @@ resource "proxmox_virtual_environment_vm" "playground" {
 
     # The image user has a working doas rule; Ansible bootstraps from it.
     user_account {
-      username = local.bootstrap_user
+      username = local.playground_bootstrap_user
       keys     = [var.vm_deploy_ssh_public_key]
       password = var.vm_deploy_password
     }
