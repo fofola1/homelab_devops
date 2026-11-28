@@ -36,13 +36,27 @@
         update_cache: true
         cache_valid_time: 3600
 
-    - name: Install Docker Engine and Compose
+    - name: Install Docker Engine
       ansible.builtin.apt:
         name:
           - docker.io
-          - docker-compose-v2
         state: present
         update_cache: true
+
+    # bookworm has no docker-compose-v2 package; add the Compose v2 CLI plugin.
+    - name: Create the Docker CLI plugins directory
+      ansible.builtin.file:
+        path: /usr/local/lib/docker/cli-plugins
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install Docker Compose v2
+      ansible.builtin.get_url:
+        url: https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64
+        dest: /usr/local/lib/docker/cli-plugins/docker-compose
+        mode: "0755"
 
     - name: Enable the Docker service
       ansible.builtin.service:
