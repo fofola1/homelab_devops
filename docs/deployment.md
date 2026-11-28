@@ -92,3 +92,15 @@ The cloud storage VM gets a static address, so cloud-init does not learn DNS fro
 - **Permission check failed (`/sdn/zones/localnetwork/vmbr0`, `SDN.Use`):** the SDN ACL is created during setup. Re-run `./prepare-proxmox.sh` from a machine that can reach the host.
 - **Locked out of SSH:** root SSH is disabled by design. Use the Proxmox console/noVNC with the root password, or log in as `access.admin_user` with the committed keys. To restore access, reinstall a key for the administrator account from the console.
 - **VM already exists:** restore the `terraform-state` branch or import the existing VM manually before applying again.
+
+## Monitoring LXC
+
+An unprivileged Debian LXC container named `monitoring` runs Grafana, Prometheus, and Uptime Kuma in Docker. Settings live in the `monitoring` block of `config/infra.yaml`: `id`, `name`, `datastore`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`, `deploy.path`. It uses the cloud storage VM's subnet, gateway, CIDR, network bridge, and cloud image datastore. Docker inside unprivileged LXC needs `nesting`, `keyctl`, and `fuse`, which Terraform enables.
+
+The CD Ansible stage installs Docker Engine and the Compose plugin, copies `docker/monitoring/` to `monitoring.deploy.path`, writes `.env` (`CLOUD_STORAGE_IP`, `GF_SECURITY_ADMIN_USER`, `GF_SECURITY_ADMIN_PASSWORD`), pulls images, and runs `docker compose up -d`. Reachable over SSH as `root` through the Proxmox jump host with the `CLOUD_STORAGE_DEPLOY_SSH_KEY` key. Ports: Grafana `3000`, Prometheus `9090`, Uptime Kuma `3001`.
+
+Out of the box, no browser setup is needed:
+
+- **Grafana** has a provisioned Prometheus datasource (`uid: prometheus`) and a `Homelab Monitoring` dashboard; admin credentials are `GF_SECURITY_ADMIN_USER`/`GF_SECURITY_ADMIN_PASSWORD` (Ansible sets `monitoring_grafana_admin_password`, default `admin`). Login only; nothing else to configure.
+- **Prometheus** scrapes itself and Uptime Kuma `/metrics`.
+- **Uptime Kuma** is provisioned by a one-shot `kuma-setup` container (`docker/monitoring/kuma-setup.sh`, `kuma-monitors.sql`): it creates the SQLite schema, disables Kuma's own login, and seeds two `http` monitors checked every 60s — `Immich` (`http://<cloud_storage.network.ip>:2283/api/server/ping`) and `FileBrowser` (`http://<cloud_storage.network.ip>:8080/health`). Kuma re-exposes `monitor_status`, which Prometheus scrapes; Grafana shows it. Re-runs are idempotent (`INSERT OR IGNORE`).
