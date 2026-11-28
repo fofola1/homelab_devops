@@ -92,3 +92,9 @@ The cloud storage VM gets a static address, so cloud-init does not learn DNS fro
 - **Permission check failed (`/sdn/zones/localnetwork/vmbr0`, `SDN.Use`):** the SDN ACL is created during setup. Re-run `./prepare-proxmox.sh` from a machine that can reach the host.
 - **Locked out of SSH:** root SSH is disabled by design. Use the Proxmox console/noVNC with the root password, or log in as `access.admin_user` with the committed keys. To restore access, reinstall a key for the administrator account from the console.
 - **VM already exists:** restore the `terraform-state` branch or import the existing VM manually before applying again.
+
+## Playground VM
+
+A standalone scratch VM named `playground` is provisioned from the same cloud template as the Cloud Storage VM. Settings live in the `playground` block of `config/infra.yaml`: `id`, `name`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`. It uses the cloud storage VM's subnet, gateway, CIDR, datastores, and network bridge. No shared storage is mounted.
+
+The CD Ansible stage installs Docker Engine and the Compose plugin on it, connecting as the `cloud_storage.bootstrap_user` image account (`alpine`) with the `CLOUD_STORAGE_DEPLOY_SSH_KEY` key injected by Terraform. The VM is reachable through the same Proxmox SSH jump host as the Cloud Storage VM. Nothing is deployed to it beyond Docker.

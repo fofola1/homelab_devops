@@ -504,7 +504,7 @@ AllowUsers ${admin_user} ${deploy_user}
 
 Match User ${deploy_user}
     AllowTcpForwarding yes
-    PermitOpen ${vm_ip}:22
+    PermitOpen any
     PermitTTY no
     AllowAgentForwarding no
 Match all
