@@ -55,8 +55,8 @@ services:
       - PUID=1000
       - PGID=1000
     volumes:
-      - /tank/filebrowser:/folder
-      - /tank/filebrowser:/home/filebrowser/data
+      - /tank/filebrowser/folder:/folder
+      - /tank/filebrowser/data:/home/filebrowser/data
 
 volumes:
   immich-postgres:

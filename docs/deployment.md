@@ -5,7 +5,7 @@ The deployment pipeline is defined in `.github/workflows/deploy.yml` and has fou
 1. **Terraform Plan** validates the Terraform configuration against the current state.
 2. **Terraform Apply** restores the state, applies the plan and saves the state.
 3. **Run Ansible (Cloud Storage)** installs Docker Engine on the new VM, creates the administrator account, loads the virtiofs kernel module, and prepares the shared storage mounts and the deployment directory.
-4. **Deploy Cloud Storage Workloads** copies `docker/` to the VM and runs `docker compose up`.
+4. **Deploy Cloud Storage Workloads** copies `docker/cloud-storage/` to the VM and runs `docker compose up`.
 
 The Terraform stages resolve the template profile selected by the `cloud_storage.template` value in `config/infra.yaml` from `terraform/templates/` before planning and uploading the cloud image; the image URL, file name, checksum, and checksum algorithm therefore live only in the profile file.
 
