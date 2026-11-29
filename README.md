@@ -1,6 +1,6 @@
 # onprem DevOps Stack
 
-Terraform provisions a cloud image template and a cloud storage VM on Proxmox, Ansible installs Docker Engine on the VM, and GitHub Actions deploys the compose stack in `docker/`. The stack currently runs Immich for the photo library and FileBrowser Quantum as the file manager; add your own services to `docker/compose.yml`.
+Terraform provisions a cloud image template and a cloud storage VM on Proxmox, Ansible installs Docker Engine on the VM, and GitHub Actions deploys the compose stack in `docker/`. The stack currently runs Immich for the photo library and FileBrowser Quantum as the file manager; add your own services to `docker/cloud-storage/compose.yml`.
 
 ## Repository layout
 
@@ -9,7 +9,7 @@ Terraform provisions a cloud image template and a cloud storage VM on Proxmox, A
 | `.github/workflows/` | CI validation and the CD deployment pipeline. |
 | `terraform/` | Proxmox provider, template profile, VM definition. |
 | `ansible/` | Playbooks and inventory that configure the Cloud Storage VM, the Playground VM, and the monitoring LXC. |
-| `docker/` | Compose stack that is copied to the VM; `docker/monitoring/` is a second stack on the monitoring LXC. |
+| `docker/` | `docker/cloud-storage/` compose stack copied to the cloud-storage VM; `docker/monitoring/` is a second stack on the monitoring LXC. |
 | `config/` | Committed infrastructure configuration and administrator public keys (Proxmox node, ZFS pool, Cloud Storage VM, access accounts). |
 | `scripts/` | Terraform-state, known-hosts, and Proxmox setup helpers. |
 | `docs/deployment.md` | Setup, state, networking, and troubleshooting details. |
@@ -134,7 +134,7 @@ The cloud storage VM is named `cloud-storage` and runs on the template selected 
 
 By default those paths live on the VM's own disk. Set `cloud_storage.storage.virtiofs_shares: true` in `config/infra.yaml` to mount them from Proxmox over virtiofs; that requires virtiofs devices on the VM and matching shares configured on the host first.
 
-The compose stack in `docker/compose.yml` starts Immich (port `2283`) and FileBrowser Quantum (port `8080`), both reading from those mounts.
+The compose stack in `docker/cloud-storage/compose.yml` starts Immich (port `2283`) and FileBrowser Quantum (port `8080`), both reading from those mounts.
 
 When other VMs access the same pool through virtiofs later, keep an eye on file ownership: the same pool mounted from multiple VMs can end up with conflicting UIDs and cause permission errors.
 
@@ -158,7 +158,7 @@ The state contains only infrastructure attributes, the cloud-init public key, an
 terraform -chdir=terraform fmt -check -recursive
 terraform -chdir=terraform init -backend=false && terraform -chdir=terraform validate
 ansible-lint ansible/
-docker compose -f docker/compose.yml config --quiet
+docker compose -f docker/cloud-storage/compose.yml config --quiet
 bash scripts/validate-layout.sh
 shellcheck scripts/*.sh prepare-proxmox.sh prepare-proxmox-remote.sh
 ```

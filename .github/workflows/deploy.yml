@@ -343,7 +343,7 @@ jobs:
                   source .github/versions.env
                   export TERRAFORM_VERSION ANSIBLE_VERSION
                   test -s ansible/inventory/proxmox.yml
-                  test -f ansible/site.yml
+                  test -f ansible/cloud-storage.yml
                   test -n "${PROXMOX_DEPLOY_USER}"
                   test -n "${CLOUD_STORAGE_DEPLOY_PATH}"
                   mkdir -p ~/.ssh
@@ -424,7 +424,7 @@ jobs:
                   ansible cloud_storage_hosts -i ansible/inventory/proxmox.yml -m command \
                       -a 'cloud-init status --long' "${ansible_common_args[@]}" || true
                   ansible-playbook -i ansible/inventory/proxmox.yml --limit cloud_storage_hosts \
-                      "${ansible_common_args[@]}" ansible/site.yml
+                      "${ansible_common_args[@]}" ansible/cloud-storage.yml
                   # Monitoring LXC: Grafana, Prometheus, and Uptime Kuma in Docker.
                   monitoring_known_hosts=
                   for _ in $(seq 1 60); do
@@ -513,7 +513,7 @@ jobs:
               run: |
                   # shellcheck disable=SC2029
                   set -euo pipefail
-                  test -d docker
+                  test -d docker/cloud-storage
                   test -n "${PROXMOX_DEPLOY_USER}"
                   test -n "${CLOUD_STORAGE_DEPLOY_USER}"
                   test -n "${CLOUD_STORAGE_HOST_IP}"
@@ -543,7 +543,7 @@ jobs:
                   ssh_options=(-o "ProxyJump=${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" -o BatchMode=yes -o StrictHostKeyChecking=yes)
                   # shellcheck disable=SC2029
                   ssh "${ssh_options[@]}" "${CLOUD_STORAGE_DEPLOY_USER}@${CLOUD_STORAGE_HOST_IP}" "mkdir -p '${CLOUD_STORAGE_DEPLOY_PATH}'"
-                  rsync -az --delete -e "ssh ${ssh_options[*]}" docker/ "${CLOUD_STORAGE_DEPLOY_USER}@${CLOUD_STORAGE_HOST_IP}:${CLOUD_STORAGE_DEPLOY_PATH}/"
+                  rsync -az --delete -e "ssh ${ssh_options[*]}" docker/cloud-storage/ "${CLOUD_STORAGE_DEPLOY_USER}@${CLOUD_STORAGE_HOST_IP}:${CLOUD_STORAGE_DEPLOY_PATH}/"
                   # shellcheck disable=SC2029
                   ssh "${ssh_options[@]}" "${CLOUD_STORAGE_DEPLOY_USER}@${CLOUD_STORAGE_HOST_IP}" \
                   "cd '${CLOUD_STORAGE_DEPLOY_PATH}' && docker compose pull && docker compose up -d --remove-orphans --wait && docker compose ps"
