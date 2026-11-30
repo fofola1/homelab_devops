@@ -110,6 +110,8 @@ load_config() {
 	local exported_cloud_storage_deploy_key=${GITHUB_CLOUD_STORAGE_DEPLOY_KEY_PATH:-}
 	local exported_deploy_user=${PROXMOX_DEPLOY_USER:-}
 	local exported_root_password_hash=${VM_ROOT_PASSWORD_HASH:-}
+	local exported_cf_dns_api_token=${CF_DNS_API_TOKEN:-}
+	local exported_adguard_admin_password=${ADGUARD_ADMIN_PASSWORD:-}
 	local example_client_id example_client_secret example_s3_url example_s3_name
 	local example_s3_key_id example_s3_key_secret example_terraform_state_to_git
 	local example_proxmox_deploy_key example_cloud_storage_deploy_key example_deploy_user
@@ -148,6 +150,8 @@ load_config() {
 	PROXMOX_DEPLOY_USER=$(first_non_empty "${exported_deploy_user}" "${PROXMOX_DEPLOY_USER:-}" \
 		"${example_deploy_user}")
 	VM_ROOT_PASSWORD_HASH=$(first_non_empty "${exported_root_password_hash}" "${VM_ROOT_PASSWORD_HASH:-}")
+	CF_DNS_API_TOKEN=$(first_non_empty "${exported_cf_dns_api_token}" "${CF_DNS_API_TOKEN:-}")
+	ADGUARD_ADMIN_PASSWORD=$(first_non_empty "${exported_adguard_admin_password}" "${ADGUARD_ADMIN_PASSWORD:-}")
 	if [[ -n "${TF_STATE_S3_URL:-}" && -z "${TF_STATE_S3_NAME:-}" ]]; then
 		TF_STATE_S3_NAME=tfstate
 	fi
@@ -174,6 +178,8 @@ print_effective_config() {
 		PVE_API_TOKEN_ID "${PVE_API_TOKEN_ID:+provided by prepare-proxmox.sh}" \
 		PVE_API_TOKEN_SECRET "${PVE_API_TOKEN_SECRET:+provided by prepare-proxmox.sh}" \
 		VM_ROOT_PASSWORD_HASH "${VM_ROOT_PASSWORD_HASH:+provided by prepare-proxmox.sh}" \
+		CF_DNS_API_TOKEN "${CF_DNS_API_TOKEN:+provided}" \
+		ADGUARD_ADMIN_PASSWORD "${ADGUARD_ADMIN_PASSWORD:+provided}" \
 		TF_STATE_S3_URL "${TF_STATE_S3_URL:-}" \
 		TF_STATE_S3_NAME "${TF_STATE_S3_NAME:-}" \
 		TERRAFORM_STATE_TO_GIT "${TERRAFORM_STATE_TO_GIT:-true}" \
@@ -331,6 +337,13 @@ gh secret set PVE_API_TOKEN --repo "${repository}" --app actions \
 gh secret set PROXMOX_KNOWN_HOSTS --repo "${repository}" --app actions --body "${values[PROXMOX_KNOWN_HOSTS]}"
 gh secret set VM_ROOT_PASSWORD_HASH --repo "${repository}" --app actions \
 	--body "${VM_ROOT_PASSWORD_HASH}"
+
+if [[ -n "${CF_DNS_API_TOKEN:-}" ]]; then
+	gh secret set CF_DNS_API_TOKEN --repo "${repository}" --app actions --body "${CF_DNS_API_TOKEN}"
+fi
+if [[ -n "${ADGUARD_ADMIN_PASSWORD:-}" ]]; then
+	gh secret set ADGUARD_ADMIN_PASSWORD --repo "${repository}" --app actions --body "${ADGUARD_ADMIN_PASSWORD}"
+fi
 
 if [[ -n "${TF_STATE_S3_URL:-}" ]]; then
 	gh variable set TF_STATE_S3_URL --repo "${repository}" --body "${TF_STATE_S3_URL}"

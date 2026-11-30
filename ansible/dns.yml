@@ -1,0 +1,254 @@
+---
+- name: Configure the DNS VM
+  hosts: dns_hosts
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../config/infra.yaml
+
+  vars:
+    adguard_admin_password: "{{ lookup('env', 'ADGUARD_ADMIN_PASSWORD') }}"
+
+  pre_tasks:
+    - name: Wait for cloud-init to finish
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+      failed_when: false
+
+    - name: Report cloud-init errors
+      ansible.builtin.command: cloud-init status --long
+      changed_when: false
+      failed_when: false
+      register: cloud_init_status
+
+    - name: Show cloud-init status
+      ansible.builtin.debug:
+        var: cloud_init_status.stdout_lines
+      when: cloud_init_status.stdout | length > 0
+
+    - name: Verify the DNS settings are configured
+      ansible.builtin.assert:
+        that:
+          - dns.deploy.path | length > 0
+          - dns.data_path | length > 0
+          - dns.domain | length > 0
+          - dns.ip | length > 0
+          - access.admin_user | length > 0
+          - access.deploy_user | length > 0
+          - lookup('env', 'ADGUARD_ADMIN_PASSWORD') | length >= 8
+          - query('fileglob', playbook_dir + '/../' + access.admin_authorized_keys_dir + '/*.pub') | length > 0
+        fail_msg: >-
+          The DNS deployment paths, domain, address, access users, AdGuard
+          admin password, and at least one administrator public key must be
+          configured.
+
+  tasks:
+    # Set access credentials first so a later task failure does not lock out
+    # the administrator or root console.
+    - name: Set the root console password
+      ansible.builtin.user:
+        name: root
+        password: "{{ lookup('env', 'VM_ROOT_PASSWORD_HASH') }}"
+      when: lookup('env', 'VM_ROOT_PASSWORD_HASH') | length > 0
+
+    - name: Inspect the VM network configuration
+      ansible.builtin.command:
+        cmd: "{{ item }}"
+      loop:
+        - ip -brief address
+        - ip route
+        - cat /etc/resolv.conf
+      register: network_configuration
+      changed_when: false
+      failed_when: false
+
+    - name: Show the VM network configuration
+      ansible.builtin.debug:
+        msg: "{{ network_configuration.results | map(attribute='stdout_lines') | list }}"
+
+    # The DNS VM must not use itself as a resolver: a broken AdGuard config
+    # would then take away the VM's own DNS and package access.
+    - name: Configure DNS resolvers
+      ansible.builtin.copy:
+        dest: /etc/resolv.conf
+        mode: "0644"
+        content: |
+          nameserver 1.1.1.1
+          nameserver 9.9.9.9
+
+    - name: Verify DNS resolution
+      ansible.builtin.command:
+        cmd: timeout 15 getent ahostsv4 dl-cdn.alpinelinux.org
+      register: dns_resolution
+      changed_when: false
+      retries: 3
+      delay: 2
+      until: dns_resolution.rc == 0
+
+    - name: Install base packages
+      ansible.builtin.package:
+        name:
+          - ca-certificates
+          - curl
+          - python3
+          - rsync
+          - sudo
+        state: present
+
+    - name: Install Docker Engine and Compose
+      ansible.builtin.package:
+        name:
+          - docker
+          - docker-cli-compose
+        state: present
+        update_cache: true
+
+    - name: Enable the Docker service
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create the administrator user
+      ansible.builtin.user:
+        name: "{{ access.admin_user }}"
+        groups: wheel
+        append: true
+        create_home: true
+        shell: /bin/ash
+        state: present
+        # Keep the account passwordless but unlocked so key-only SSH works
+        # with PAM-backed sshd.
+        password: "*"
+        password_lock: false
+
+    - name: Collect the administrator authorized keys
+      ansible.builtin.set_fact:
+        admin_authorized_keys: "{{ admin_authorized_keys | default([]) + [lookup('file', item)] }}"
+      loop: "{{ query('fileglob', playbook_dir + '/../' + access.admin_authorized_keys_dir + '/*.pub') }}"
+
+    - name: Install the administrator authorized keys
+      ansible.posix.authorized_key:
+        user: "{{ access.admin_user }}"
+        exclusive: true
+        key: "{{ admin_authorized_keys | join('\n') }}"
+
+    - name: Allow the administrator user to use sudo
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/admin
+        mode: "0440"
+        content: "{{ access.admin_user }} ALL=(ALL) NOPASSWD: ALL\n"
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Check for the image default user
+      ansible.builtin.command: id alpine
+      register: alpine_user
+      changed_when: false
+      failed_when: false
+
+    - name: Lock the image default user
+      ansible.builtin.user:
+        name: alpine
+        password_lock: true
+      when: alpine_user.rc == 0
+
+    - name: Remove the image default user SSH keys
+      ansible.builtin.file:
+        path: /home/alpine/.ssh/authorized_keys
+        state: absent
+      when: alpine_user.rc == 0
+
+    - name: Allow the deployment user to use sudo for provisioning
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/deploy
+        mode: "0440"
+        content: "{{ access.deploy_user }} ALL=(ALL) NOPASSWD: ALL\n"
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Add the deployment user to the Docker group
+      ansible.builtin.user:
+        name: "{{ access.deploy_user }}"
+        groups: docker
+        append: true
+
+    - name: Refresh the connection so the Docker group is applied
+      ansible.builtin.meta: reset_connection
+
+    - name: Verify the deployment user is in the Docker group
+      ansible.builtin.command: id -nG {{ access.deploy_user }}
+      register: deployment_user_groups
+      changed_when: false
+      failed_when: "'docker' not in deployment_user_groups.stdout.split()"
+
+    - name: Create the Docker deployment directory
+      ansible.builtin.file:
+        path: "{{ dns.deploy.path }}"
+        state: directory
+        owner: "{{ access.deploy_user }}"
+        group: "{{ access.deploy_user }}"
+        mode: "0755"
+
+    - name: Create the AdGuard configuration directory
+      ansible.builtin.file:
+        path: "{{ dns.data_path }}/adguard/conf"
+        state: directory
+        owner: "65534"
+        group: "65534"
+        mode: "0700"
+
+    # AdGuard Home runs as nobody inside the container and rewrites this file
+    # when settings change, so it must be writable by that user.
+    - name: Render the AdGuard Home configuration
+      ansible.builtin.template:
+        src: templates/AdGuardHome.yaml.j2
+        dest: "{{ dns.data_path }}/adguard/conf/AdGuardHome.yaml"
+        owner: "65534"
+        group: "65534"
+        mode: "0600"
+
+    - name: Create the SSH configuration directory
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Configure SSH access
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-onprem.conf
+        mode: "0644"
+        content: |
+          PermitRootLogin no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PubkeyAuthentication yes
+          AuthenticationMethods publickey
+          AllowUsers {{ access.admin_user }} {{ access.deploy_user }}
+      notify: Reload sshd
+
+    - name: Ensure the SSH include directory is enabled
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: "Include /etc/ssh/sshd_config.d/*.conf"
+        insertbefore: BOF
+      notify: Reload sshd
+
+    - name: Validate the SSH configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: Verify Docker installation
+      ansible.builtin.command: docker version
+      changed_when: false
+
+    - name: Verify Docker Compose installation
+      ansible.builtin.command: docker compose version
+      changed_when: false
+
+  handlers:
+    - name: Reload sshd
+      ansible.builtin.service:
+        name: sshd
+        state: reloaded

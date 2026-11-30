@@ -64,6 +64,15 @@ locals {
   playground_disk_gb        = local.cfg.playground.disk_gb
   playground_template_vm_id = local.cfg.playground.template_vm_id
   playground_bootstrap_user = "debian"
+
+  dns_id             = local.cfg.dns.id
+  dns_name           = local.cfg.dns.name
+  dns_datastore      = local.cfg.dns.datastore
+  dns_ipv4           = local.cfg.dns.ip
+  dns_cpu            = local.cfg.dns.cpu_cores
+  dns_memory         = local.cfg.dns.memory_mb
+  dns_disk_gb        = local.cfg.dns.disk_gb
+  dns_bootstrap_user = local.cfg.dns.bootstrap_user
 }
 
 resource "proxmox_virtual_environment_vm" "template" {
@@ -211,6 +220,62 @@ resource "proxmox_virtual_environment_vm" "playground" {
     # The image user has a working doas rule; Ansible bootstraps from it.
     user_account {
       username = local.playground_bootstrap_user
+      keys     = [var.vm_deploy_ssh_public_key]
+      password = var.vm_deploy_password
+    }
+  }
+}
+
+# Internal DNS and ingress VM: AdGuard Home plus Traefik on the same Alpine
+# template as cloud_storage. It uses public resolvers itself so a broken
+# AdGuard config cannot take the VM's own DNS down.
+resource "proxmox_virtual_environment_vm" "dns" {
+  name      = local.dns_name
+  node_name = local.proxmox_node
+  vm_id     = local.dns_id
+  started   = true
+
+  clone {
+    datastore_id = local.dns_datastore
+    vm_id        = proxmox_virtual_environment_vm.template.vm_id
+    full         = true
+  }
+
+  cpu {
+    cores = local.dns_cpu
+  }
+
+  memory {
+    dedicated = local.dns_memory
+  }
+
+  disk {
+    datastore_id = local.dns_datastore
+    interface    = "scsi0"
+    size         = local.dns_disk_gb
+  }
+
+  network_device {
+    bridge = var.vm_network_bridge
+  }
+
+  initialization {
+    datastore_id = local.dns_datastore
+
+    dns {
+      servers = ["1.1.1.1", "9.9.9.9"]
+    }
+
+    ip_config {
+      ipv4 {
+        address = "${local.dns_ipv4}/${local.vm_ipv4_cidr}"
+        gateway = local.vm_ipv4_gateway
+      }
+    }
+
+    # The image user has a working doas rule; Ansible bootstraps from it.
+    user_account {
+      username = local.dns_bootstrap_user
       keys     = [var.vm_deploy_ssh_public_key]
       password = var.vm_deploy_password
     }

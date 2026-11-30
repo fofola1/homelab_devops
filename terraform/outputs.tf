@@ -21,3 +21,11 @@ output "playground_host_ip" {
 output "playground_host_name" {
   value = local.playground_name
 }
+
+output "dns_host_ip" {
+  value = local.dns_ipv4
+}
+
+output "dns_host_name" {
+  value = local.dns_name
+}

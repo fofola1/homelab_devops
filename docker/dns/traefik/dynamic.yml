@@ -1,0 +1,43 @@
+http:
+  routers:
+    immich:
+      rule: "Host(`immich.home.rehacek.dev`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: cloudflare
+      service: immich
+
+    files:
+      rule: "Host(`files.home.rehacek.dev`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: cloudflare
+      service: files
+
+    adguard:
+      rule: "Host(`adguard.home.rehacek.dev`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: cloudflare
+      service: adguard
+
+  services:
+    immich:
+      loadBalancer:
+        servers:
+          # cloud_storage.network.ip in config/infra.yaml
+          - url: "http://10.10.10.31:2283"
+
+    files:
+      loadBalancer:
+        servers:
+          # cloud_storage.network.ip in config/infra.yaml
+          - url: "http://10.10.10.31:8080"
+
+    adguard:
+      loadBalancer:
+        servers:
+          - url: "http://adguardhome:3000"

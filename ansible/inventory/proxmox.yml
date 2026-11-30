@@ -20,3 +20,8 @@ all:
         playground_vm:
           ansible_host: "{{ lookup('env', 'PLAYGROUND_HOST_IP') }}"
           ansible_user: debian
+    dns_hosts:
+      hosts:
+        dns_vm:
+          ansible_host: "{{ lookup('env', 'DNS_HOST_IP') }}"
+          ansible_user: "{{ lookup('env', 'DNS_DEPLOY_USER') }}"

@@ -1,0 +1,41 @@
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+  websecure:
+    address: ":443"
+    http:
+      tls:
+        certResolver: cloudflare
+        # Keep the certificate in sync with the local split-horizon domain. The
+        # matching routers live in dynamic.yml.
+        domains:
+          - main: "home.rehacek.dev"
+            sans:
+              - "*.home.rehacek.dev"
+
+certificatesResolvers:
+  cloudflare:
+    acme:
+      # The email is supplied through TRAEFIK_CERTIFICATESRESOLVERS_..._EMAIL
+      # from config/infra.yaml (dns.acme_email) by the CD workflow.
+      storage: "/acme/acme.json"
+      dnsChallenge:
+        provider: cloudflare
+        resolvers:
+          - "1.1.1.1:53"
+          - "9.9.9.9:53"
+
+providers:
+  file:
+    filename: "/etc/traefik/dynamic.yml"
+    watch: true
+
+log:
+  level: INFO
+
+accessLog: {}
