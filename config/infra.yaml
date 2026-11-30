@@ -1,21 +1,42 @@
-# Committed infrastructure configuration for the Proxmox homelab.
+# Committed infrastructure configuration for the Proxmox infora.
 #
 # Values that describe the physical setup (Proxmox node, ZFS pool, Cloud Storage
 # VM addressing) live here so they can be committed. GitHub repository variables
 # and secrets only keep deployment credentials and workflow-specific values that
 # must not be committed.
 
+access:
+  # Admin account. Created on the Proxmox host and on every VM, with sudo.
+  # Add one or more public keys to the directory below before running setup.
+  admin_user: "admin"
+  admin_authorized_keys_dir: "config/ssh/admin"
+  # Automation account. Created on the Proxmox host without sudo and on the VM
+  # with the privileges needed to deploy. One key per target, stored in GitHub.
+  deploy_user: "deployer"
+  # Proxmox API user (without @pve) for deployment, used by the setup script and
+  # the Terraform provider. Put the real value here before running the setup.
+  deploy_api_user: "deployer"
+
 proxmox:
   node: "nas"
   zfs:
+    # Data pool created by ./prepare-proxmox.sh. The setup wipes these drives.
+    # Use "raidz1" (one-drive redundancy), "mirror", or "none" for a single
+    # drive without redundancy.
     raid_level: "raidz1"
     drives:
       - "/dev/sdc"
       - "/dev/sdd"
       - "/dev/sde"
+    # Example: a single-disk server where Proxmox VE and the data share the
+    # same disk. No data pool is created; use an empty list (or remove the
+    # drives key) and the setup skips the pool:
+    # drives: []
 
 cloud_storage:
   template: "alpine-324"
+  # Image user with passwordless doas, used to bootstrap the deployment account.
+  bootstrap_user: "alpine"
   id: 120
   datastore: "local-lvm"
   image_datastore: "local"
@@ -24,5 +45,64 @@ cloud_storage:
     cidr: 24
     gateway: "10.10.10.1"
   deploy:
-    user: "alpine"
     path: "/opt/docker"
+  storage:
+    # Mount /tank/immich and /tank/filebrowser from Proxmox over virtiofs.
+    # Requires virtiofs devices on the VM and matching shares on the host;
+    # leave false to keep those paths on the VM's own disk.
+    virtiofs_shares: false
+
+# Standalone scratch VM. Cloned from a pre-existing Debian cloud template on
+# Proxmox (template_vm_id; not the managed cloud_storage template); Ansible
+# installs Docker. No shared storage is mounted.
+playground:
+  id: 121
+  name: "playground"
+  # VMID of a Debian cloud template already present on the Proxmox node.
+  template_vm_id: 9000
+  # Reuse cloud_storage networking: same subnet, gateway, and CIDR.
+  ip: "10.10.10.39"
+  cpu_cores: 2
+  memory_mb: 4096
+  disk_gb: 32
+
+# Monitoring LXC. Unprivileged Debian container running Grafana, Prometheus,
+# and Uptime Kuma in Docker. Pre-provisioned to check Immich and FileBrowser on
+# cloud_storage; no browser setup needed.
+monitoring:
+  id: 122
+  name: "monitoring"
+  datastore: "local-lvm"
+  ip: "10.10.10.40"
+  # Reuse cloud_storage networking: same subnet, gateway, CIDR, and bridge.
+  cpu_cores: 2
+  memory_mb: 4096
+  disk_gb: 16
+  deploy:
+    path: "/opt/monitoring"
+
+# Internal DNS and ingress VM. Runs AdGuard Home for split-horizon DNS and
+# Traefik for local TLS termination and routing. Local clients resolve
+# *.home.rehacek.dev to this VM; the services themselves stay on cloud_storage.
+# It is cloned from the same Alpine template as cloud_storage.
+dns:
+  id: 123
+  name: "dns"
+  datastore: "local-lvm"
+  bootstrap_user: "alpine"
+  ip: "10.10.10.39"
+  # Reuse cloud_storage networking: same subnet, gateway, and CIDR.
+  cpu_cores: 2
+  memory_mb: 1024
+  disk_gb: 8
+  deploy:
+    path: "/opt/dns"
+  # AdGuard config and query data live outside the deploy path so the CD
+  # rsync of docker/dns/ cannot delete them.
+  data_path: "/opt/dns-data"
+  # Local split-horizon domain. AdGuard rewrites this domain and its
+  # subdomains to the DNS VM; Traefik serves the matching routers.
+  domain: "home.rehacek.dev"
+  # Let's Encrypt account email for the Traefik DNS-01 resolver.
+  acme_email: "admin@rehacek.dev"
+

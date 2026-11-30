@@ -39,7 +39,40 @@ locals {
   vm_ipv4_address    = local.cfg.cloud_storage.network.ip
   vm_ipv4_cidr       = local.cfg.cloud_storage.network.cidr
   vm_ipv4_gateway    = local.cfg.cloud_storage.network.gateway
-  docker_user        = local.cfg.cloud_storage.deploy.user
+  deploy_user        = local.cfg.access.deploy_user
+  bootstrap_user     = local.cfg.cloud_storage.bootstrap_user
+
+  monitoring_id          = local.cfg.monitoring.id
+  monitoring_name        = local.cfg.monitoring.name
+  monitoring_datastore   = local.cfg.monitoring.datastore
+  monitoring_ipv4        = local.cfg.monitoring.ip
+  monitoring_cpu         = local.cfg.monitoring.cpu_cores
+  monitoring_memory      = local.cfg.monitoring.memory_mb
+  monitoring_disk_gb     = local.cfg.monitoring.disk_gb
+  monitoring_deploy_path = local.cfg.monitoring.deploy.path
+
+  admin_authorized_keys = [
+    for key_file in fileset("${path.module}/../config/ssh/admin", "*.pub") :
+    trimspace(file("${path.module}/../config/ssh/admin/${key_file}"))
+  ]
+
+  playground_id             = local.cfg.playground.id
+  playground_name           = local.cfg.playground.name
+  playground_ipv4           = local.cfg.playground.ip
+  playground_cpu            = local.cfg.playground.cpu_cores
+  playground_memory         = local.cfg.playground.memory_mb
+  playground_disk_gb        = local.cfg.playground.disk_gb
+  playground_template_vm_id = local.cfg.playground.template_vm_id
+  playground_bootstrap_user = "debian"
+
+  dns_id             = local.cfg.dns.id
+  dns_name           = local.cfg.dns.name
+  dns_datastore      = local.cfg.dns.datastore
+  dns_ipv4           = local.cfg.dns.ip
+  dns_cpu            = local.cfg.dns.cpu_cores
+  dns_memory         = local.cfg.dns.memory_mb
+  dns_disk_gb        = local.cfg.dns.disk_gb
+  dns_bootstrap_user = local.cfg.dns.bootstrap_user
 }
 
 resource "proxmox_virtual_environment_vm" "template" {
@@ -77,10 +110,19 @@ resource "proxmox_virtual_environment_vm" "template" {
   }
 }
 
+# One-time re-bootstrap: cloud-init must run again to unlock the deploy account.
+resource "terraform_data" "cloud_storage_rebootstrap" {
+  input = "2026-11-27-unlock-deploy-account"
+}
+
 resource "proxmox_virtual_environment_vm" "cloud_storage" {
   name      = var.vm_name
   node_name = local.proxmox_node
   vm_id     = local.vm_id
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.cloud_storage_rebootstrap]
+  }
 
   clone {
     datastore_id = local.vm_datastore
@@ -110,7 +152,7 @@ resource "proxmox_virtual_environment_vm" "cloud_storage" {
     datastore_id = local.vm_datastore
 
     dns {
-      servers = [local.vm_ipv4_gateway]
+      servers = [local.vm_ipv4_gateway, "1.1.1.1"]
     }
 
     ip_config {
@@ -120,9 +162,192 @@ resource "proxmox_virtual_environment_vm" "cloud_storage" {
       }
     }
 
+    # The image user has a working doas rule; Ansible bootstraps the deploy user from it.
     user_account {
-      username = local.docker_user
-      keys     = [var.ssh_public_key]
+      username = local.bootstrap_user
+      keys     = [var.vm_deploy_ssh_public_key]
+      password = var.vm_deploy_password
+    }
+  }
+}
+
+# Standalone scratch VM. Cloned from a pre-existing Debian cloud template on
+# Proxmox (not the managed cloud_storage template); no shared storage. Ansible
+# installs Docker.
+resource "proxmox_virtual_environment_vm" "playground" {
+  name      = local.playground_name
+  node_name = local.proxmox_node
+  vm_id     = local.playground_id
+
+  clone {
+    datastore_id = local.vm_datastore
+    vm_id        = local.playground_template_vm_id
+    full         = true
+  }
+
+  cpu {
+    cores = local.playground_cpu
+  }
+
+  memory {
+    dedicated = local.playground_memory
+  }
+
+  disk {
+    datastore_id = local.vm_datastore
+    interface    = "scsi0"
+    size         = local.playground_disk_gb
+  }
+
+  network_device {
+    bridge = var.vm_network_bridge
+  }
+
+  initialization {
+    datastore_id = local.vm_datastore
+
+    dns {
+      servers = [local.vm_ipv4_gateway, "1.1.1.1"]
+    }
+
+    ip_config {
+      ipv4 {
+        address = "${local.playground_ipv4}/${local.vm_ipv4_cidr}"
+        gateway = local.vm_ipv4_gateway
+      }
+    }
+
+    # The image user has a working doas rule; Ansible bootstraps from it.
+    user_account {
+      username = local.playground_bootstrap_user
+      keys     = [var.vm_deploy_ssh_public_key]
+      password = var.vm_deploy_password
+    }
+  }
+}
+
+# Internal DNS and ingress VM: AdGuard Home plus Traefik on the same Alpine
+# template as cloud_storage. It uses public resolvers itself so a broken
+# AdGuard config cannot take the VM's own DNS down.
+resource "proxmox_virtual_environment_vm" "dns" {
+  name      = local.dns_name
+  node_name = local.proxmox_node
+  vm_id     = local.dns_id
+  started   = true
+
+  clone {
+    datastore_id = local.dns_datastore
+    vm_id        = proxmox_virtual_environment_vm.template.vm_id
+    full         = true
+  }
+
+  cpu {
+    cores = local.dns_cpu
+  }
+
+  memory {
+    dedicated = local.dns_memory
+  }
+
+  disk {
+    datastore_id = local.dns_datastore
+    interface    = "scsi0"
+    size         = local.dns_disk_gb
+  }
+
+  network_device {
+    bridge = var.vm_network_bridge
+  }
+
+  initialization {
+    datastore_id = local.dns_datastore
+
+    dns {
+      servers = ["1.1.1.1", "9.9.9.9"]
+    }
+
+    ip_config {
+      ipv4 {
+        address = "${local.dns_ipv4}/${local.vm_ipv4_cidr}"
+        gateway = local.vm_ipv4_gateway
+      }
+    }
+
+    # The image user has a working doas rule; Ansible bootstraps from it.
+    user_account {
+      username = local.dns_bootstrap_user
+      keys     = [var.vm_deploy_ssh_public_key]
+      password = var.vm_deploy_password
+    }
+  }
+}
+
+# Debian template for the unprivileged monitoring LXC.
+resource "proxmox_virtual_environment_download_file" "lxc_template" {
+  content_type = "vztmpl"
+  datastore_id = local.vm_image_datastore
+  node_name    = local.proxmox_node
+  url          = "http://download.proxmox.com/images/system/debian-12-standard_12.12-1_amd64.tar.zst"
+  file_name    = "debian-12-standard_12.12-1_amd64.tar.zst"
+  overwrite    = true
+}
+
+# Unprivileged monitoring LXC: Grafana, Prometheus, and Uptime Kuma in Docker.
+resource "proxmox_virtual_environment_container" "monitoring" {
+  node_name     = local.proxmox_node
+  vm_id         = local.monitoring_id
+  unprivileged  = true
+  started       = true
+  start_on_boot = true
+
+  # Docker inside an unprivileged LXC needs nested containers. keyctl/fuse
+  # would help, but Proxmox restricts those feature flags to root@pam, so we
+  # enable only nesting (allowed for the deploy API user); Docker still runs.
+  features {
+    nesting = true
+  }
+
+  operating_system {
+    template_file_id = proxmox_virtual_environment_download_file.lxc_template.id
+    type             = "debian"
+  }
+
+  cpu {
+    cores = local.monitoring_cpu
+  }
+
+  memory {
+    dedicated = local.monitoring_memory
+    swap      = 0
+  }
+
+  disk {
+    datastore_id = local.monitoring_datastore
+    size         = local.monitoring_disk_gb
+  }
+
+  network_interface {
+    name   = "eth0"
+    bridge = var.vm_network_bridge
+  }
+
+  initialization {
+    hostname = local.monitoring_name
+
+    dns {
+      servers = [local.vm_ipv4_gateway, "1.1.1.1"]
+    }
+
+    ip_config {
+      ipv4 {
+        address = "${local.monitoring_ipv4}/${local.vm_ipv4_cidr}"
+        gateway = local.vm_ipv4_gateway
+      }
+    }
+
+    # Root SSH key for provisioning; the CD pipeline uses the deploy key.
+    user_account {
+      keys = concat([var.vm_deploy_ssh_public_key], local.admin_authorized_keys)
     }
   }
 }

@@ -9,12 +9,31 @@
 # Set these here or export them in your shell (exported values are used when empty).
 TS_OAUTH_CLIENT_ID=
 TS_OAUTH_SECRET=
-# Required: local private-key path, or "generate" to create a temporary Ed25519 key automatically.
-GITHUB_PROXMOX_SSH_KEY_PATH=generate
+# Root password for console access on the Cloud Storage VM. It is hashed and
+# uploaded as VM_ROOT_PASSWORD_HASH. Set it in report-proxmox-state.conf, not
+# in this example file. Leave blank to be prompted once.
+VM_ROOT_PASSWORD=
+# Required: local private-key paths, or "generate" to create temporary Ed25519 keys.
+# The host key is authorized for the deployment user on Proxmox; the VM key is
+# injected into every VM by Terraform (Cloud Storage, DNS, Playground, monitoring).
+GITHUB_PROXMOX_DEPLOY_KEY_PATH=generate
+GITHUB_CLOUD_STORAGE_DEPLOY_KEY_PATH=generate
+
+# Optional: Cloudflare API token for Traefik DNS-01 certificates.
+# Needs Zone:DNS:Edit and Zone:Zone:Read on the rehacek.dev zone.
+# Uploaded as the GitHub secret CF_DNS_API_TOKEN when publishing.
+CF_DNS_API_TOKEN=
+# AdGuard Home admin password. Uploaded as the GitHub secret
+# ADGUARD_ADMIN_PASSWORD when publishing. Leave blank to set it manually.
+ADGUARD_ADMIN_PASSWORD=
 
 # Optional: S3 backend (for example Cloudflare R2) that stores the Terraform state.
 # Leave blank to keep the default Git-only state storage on the terraform-state branch.
+# When TF_STATE_S3_URL is set, provide the bucket name (defaults to "tfstate"),
+# the access key ID, and the secret access key below.
 TF_STATE_S3_URL=
 TF_STATE_S3_NAME=
+TF_STATE_S3_KEY_ID=
+TF_STATE_S3_KEY_SECRET=
 # Optional: set to false to stop uploading the Terraform state to the git branch; the state is kept in S3 instead.
 TERRAFORM_STATE_TO_GIT=true

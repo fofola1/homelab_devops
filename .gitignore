@@ -5,3 +5,6 @@ terraform/terraform.tfstate
 terraform/terraform.tfstate.*
 terraform/tfplan
 terraform/*.tfplan
+
+# Local environment for docker/monitoring (rendered by Ansible)
+docker/monitoring/.env
