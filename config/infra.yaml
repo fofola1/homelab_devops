@@ -81,3 +81,28 @@ monitoring:
   deploy:
     path: "/opt/monitoring"
 
+# Internal DNS and ingress VM. Runs AdGuard Home for split-horizon DNS and
+# Traefik for local TLS termination and routing. Local clients resolve
+# *.home.rehacek.dev to this VM; the services themselves stay on cloud_storage.
+# It is cloned from the same Alpine template as cloud_storage.
+dns:
+  id: 123
+  name: "dns"
+  datastore: "local-lvm"
+  bootstrap_user: "alpine"
+  ip: "10.10.10.39"
+  # Reuse cloud_storage networking: same subnet, gateway, and CIDR.
+  cpu_cores: 2
+  memory_mb: 1024
+  disk_gb: 8
+  deploy:
+    path: "/opt/dns"
+  # AdGuard config and query data live outside the deploy path so the CD
+  # rsync of docker/dns/ cannot delete them.
+  data_path: "/opt/dns-data"
+  # Local split-horizon domain. AdGuard rewrites this domain and its
+  # subdomains to the DNS VM; Traefik serves the matching routers.
+  domain: "home.rehacek.dev"
+  # Let's Encrypt account email for the Traefik DNS-01 resolver.
+  acme_email: "admin@rehacek.dev"
+

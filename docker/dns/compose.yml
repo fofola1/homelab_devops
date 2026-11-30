@@ -1,0 +1,41 @@
+services:
+  traefik:
+    image: traefik:v3.8.0
+    container_name: traefik
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - CF_DNS_API_TOKEN=${CF_DNS_API_TOKEN:-}
+      # Traefik's Cloudflare DNS-01 provider reads CLOUDFLARE_DNS_API_TOKEN.
+      - CLOUDFLARE_DNS_API_TOKEN=${CF_DNS_API_TOKEN:-}
+      - TRAEFIK_CERTIFICATESRESOLVERS_CLOUDFLARE_ACME_EMAIL=${ACME_EMAIL:-}
+      - TZ=Etc/UTC
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - traefik-acme:/acme
+    networks:
+      - dns
+
+  adguardhome:
+    image: adguard/adguardhome:v1.0.0
+    container_name: adguardhome
+    restart: unless-stopped
+    ports:
+      - "53:53/tcp"
+      - "53:53/udp"
+      - "3000:3000/tcp"
+    volumes:
+      - ${DNS_DATA_PATH:-/opt/dns-data}/adguard/conf:/opt/adguardhome/conf
+      - adguard-work:/opt/adguardhome/work
+    networks:
+      - dns
+
+networks:
+  dns:
+
+volumes:
+  traefik-acme:
+  adguard-work:

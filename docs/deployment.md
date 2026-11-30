@@ -105,6 +105,12 @@ Out of the box, no browser setup is needed:
 - **Prometheus** scrapes itself and Uptime Kuma `/metrics`.
 - **Uptime Kuma** is provisioned by a one-shot `kuma-setup` container (`docker/monitoring/kuma-setup.sh`, `kuma-monitors.sql`): it creates the SQLite schema, disables Kuma's own login, and seeds two `http` monitors checked every 60s — `Immich` (`http://<cloud_storage.network.ip>:2283/api/server/ping`) and `FileBrowser` (`http://<cloud_storage.network.ip>:8080/health`). Kuma re-exposes `monitor_status`, which Prometheus scrapes; Grafana shows it. Re-runs are idempotent (`INSERT OR IGNORE`).
 
+## DNS VM
+
+A standalone Alpine VM named `dns` runs AdGuard Home and Traefik for split-horizon DNS and local TLS. Settings live in the `dns` block of `config/infra.yaml`: `id`, `name`, `datastore`, `bootstrap_user`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`, `deploy.path`, `data_path`, `domain`, `acme_email`. It uses the cloud storage VM's subnet, gateway, CIDR, datastores, and bridge, is cloned from the same Alpine template as `cloud_storage`, and uses `1.1.1.1`/`9.9.9.9` as its own resolvers. The CD Ansible stage installs Docker Engine and Compose, hardens SSH, renders the AdGuard config to `dns.data_path`, and runs `ansible/dns.yml`; the Docker stage rsyncs `docker/dns/` to `dns.deploy.path`, writes `.env`, and runs `docker compose up -d`. Reachable through the same Proxmox SSH jump host with the `CLOUD_STORAGE_DEPLOY_SSH_KEY`. Ports: `53` (tcp/udp), `80`, `443`, `3000`.
+
+Traefik needs the `CF_DNS_API_TOKEN` secret (Cloudflare DNS-01 for a wildcard `*.home.rehacek.dev` certificate); AdGuard needs the `ADGUARD_ADMIN_PASSWORD` secret. See [`docs/dns.md`](docs/dns.md). Inventory group: `dns_hosts`.
+
 ## Playground VM
 
 A standalone scratch VM named `playground` is provisioned from a pre-existing Debian cloud template already on the Proxmox node (not the managed `cloud_storage` template). Settings live in the `playground` block of `config/infra.yaml`: `id`, `name`, `template_vm_id`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`; `template_vm_id` is the VMID of the Debian cloud template (default `9000`). It uses the cloud storage VM's subnet, gateway, CIDR, datastores, and network bridge. No shared storage is mounted.

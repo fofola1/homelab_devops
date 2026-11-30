@@ -15,9 +15,17 @@ TS_OAUTH_SECRET=
 VM_ROOT_PASSWORD=
 # Required: local private-key paths, or "generate" to create temporary Ed25519 keys.
 # The host key is authorized for the deployment user on Proxmox; the VM key is
-# injected into the Cloud Storage VM by Terraform.
+# injected into every VM by Terraform (Cloud Storage, DNS, Playground, monitoring).
 GITHUB_PROXMOX_DEPLOY_KEY_PATH=generate
 GITHUB_CLOUD_STORAGE_DEPLOY_KEY_PATH=generate
+
+# Optional: Cloudflare API token for Traefik DNS-01 certificates.
+# Needs Zone:DNS:Edit and Zone:Zone:Read on the rehacek.dev zone.
+# Uploaded as the GitHub secret CF_DNS_API_TOKEN when publishing.
+CF_DNS_API_TOKEN=
+# AdGuard Home admin password. Uploaded as the GitHub secret
+# ADGUARD_ADMIN_PASSWORD when publishing. Leave blank to set it manually.
+ADGUARD_ADMIN_PASSWORD=
 
 # Optional: S3 backend (for example Cloudflare R2) that stores the Terraform state.
 # Leave blank to keep the default Git-only state storage on the terraform-state branch.

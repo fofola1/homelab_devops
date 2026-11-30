@@ -8,8 +8,8 @@ Terraform provisions a cloud image template and a cloud storage VM on Proxmox, A
 | --- | --- |
 | `.github/workflows/` | CI validation and the CD deployment pipeline. |
 | `terraform/` | Proxmox provider, template profile, VM definition. |
-| `ansible/` | Playbooks and inventory that configure the Cloud Storage VM, the Playground VM, and the monitoring LXC. |
-| `docker/` | `docker/cloud-storage/` compose stack copied to the cloud-storage VM; `docker/monitoring/` is a second stack on the monitoring LXC. |
+| `ansible/` | Playbooks and inventory that configure the Cloud Storage VM, the DNS VM, the Playground VM, and the monitoring LXC. |
+| `docker/` | `docker/cloud-storage/` compose stack copied to the cloud-storage VM; `docker/dns/` (AdGuard Home + Traefik) on the DNS VM; `docker/monitoring/` is a second stack on the monitoring LXC. |
 | `config/` | Committed infrastructure configuration and administrator public keys (Proxmox node, ZFS pool, Cloud Storage VM, access accounts). |
 | `scripts/` | Terraform-state, known-hosts, and Proxmox setup helpers. |
 | `docs/deployment.md` | Setup, state, networking, and troubleshooting details. |
@@ -90,6 +90,21 @@ cloud_storage:
     gateway: "10.10.10.1"
   deploy:
     path: "/opt/docker"
+
+dns:
+  id: 123
+  name: "dns"
+  datastore: "local-lvm"
+  bootstrap_user: "alpine"
+  ip: "10.10.10.33"
+  cpu_cores: 2
+  memory_mb: 1024
+  disk_gb: 8
+  deploy:
+    path: "/opt/dns"
+  data_path: "/opt/dns-data"
+  domain: "home.rehacek.dev"
+  acme_email: "admin@rehacek.dev"
 ```
 
 The interactive setup writes these repository variables from `report-proxmox-state.conf`:
@@ -102,7 +117,7 @@ The interactive setup writes these repository variables from `report-proxmox-sta
 | `TF_STATE_S3_NAME` | S3 bucket name when the optional S3 state backend is used (defaults to `tfstate`). |
 | `TERRAFORM_STATE_TO_GIT` | Whether to mirror the Terraform state to the `terraform-state` branch; default `true`. |
 
-It also creates the secrets `PROXMOX_DEPLOY_SSH_KEY`, `CLOUD_STORAGE_DEPLOY_SSH_KEY`, `PROXMOX_KNOWN_HOSTS`, `PVE_API_TOKEN`, `PVE_API_TOKEN_ID`, `PVE_API_TOKEN_SECRET`, `VM_ROOT_PASSWORD_HASH`, `TS_OAUTH_CLIENT_ID`, and `TS_OAUTH_SECRET`. The setup reads `VM_ROOT_PASSWORD` from `report-proxmox-state.conf` (or prompts once when it is unset) and uploads its hash as `VM_ROOT_PASSWORD_HASH`, which sets the root password on the Cloud Storage VM for console break-glass.
+It also creates the secrets `PROXMOX_DEPLOY_SSH_KEY`, `CLOUD_STORAGE_DEPLOY_SSH_KEY`, `PROXMOX_KNOWN_HOSTS`, `PVE_API_TOKEN`, `PVE_API_TOKEN_ID`, `PVE_API_TOKEN_SECRET`, `VM_ROOT_PASSWORD_HASH`, `TS_OAUTH_CLIENT_ID`, and `TS_OAUTH_SECRET`. The DNS stack additionally uses the secrets `CF_DNS_API_TOKEN` (Cloudflare API token for DNS-01) and `ADGUARD_ADMIN_PASSWORD` (AdGuard Home admin password); `report-proxmox-state.sh` uploads them when set, or add them with `gh secret set CF_DNS_API_TOKEN` / `gh secret set ADGUARD_ADMIN_PASSWORD`. The setup reads `VM_ROOT_PASSWORD` from `report-proxmox-state.conf` (or prompts once when it is unset) and uploads its hash as `VM_ROOT_PASSWORD_HASH`, which sets the root password on the Cloud Storage VM for console break-glass.
 
 The administrator public keys are committed under `config/ssh/admin/` (one or more `*.pub` files). They are public by design; private keys must never be committed.
 
@@ -137,6 +152,27 @@ By default those paths live on the VM's own disk. Set `cloud_storage.storage.vir
 The compose stack in `docker/cloud-storage/compose.yml` starts Immich (port `2283`) and FileBrowser Quantum (port `8080`), both reading from those mounts.
 
 When other VMs access the same pool through virtiofs later, keep an eye on file ownership: the same pool mounted from multiple VMs can end up with conflicting UIDs and cause permission errors.
+
+## DNS VM (split-horizon DNS + Traefik)
+
+A separate Alpine VM named `dns` runs **AdGuard Home** (DNS) and **Traefik** (local TLS termination and routing). Settings live in the `dns` block of [`config/infra.yaml`](config/infra.yaml); the stack is in `docker/dns/`. See [`docs/dns.md`](docs/dns.md) for the full setup, the Cloudflare token, the router change, and future public services.
+
+### Split-horizon result
+
+- **Local network:** point LAN clients at `10.10.10.33` as their DNS server. AdGuard rewrites `home.rehacek.dev` and `*.home.rehacek.dev` to `10.10.10.33`; everything else is forwarded to public resolvers. Local clients then go **directly** to Traefik, not through Cloudflare DNS.
+- `https://immich.home.rehacek.dev` → Traefik → cloud-storage `10.10.10.31:2283` (Immich).
+- `https://files.home.rehacek.dev` → Traefik → cloud-storage `10.10.10.31:8080` (FileBrowser).
+- `https://adguard.home.rehacek.dev` → Traefik → AdGuard Home admin UI (also reachable at `http://10.10.10.33:3000`).
+- These `*.home.rehacek.dev` names are **local only**; no public DNS records are needed.
+- **Future public services:** publish a normal Cloudflare DNS name for remote access and add a local AdGuard rewrite to `10.10.10.33`. Remote users hit Cloudflare; local users hit Traefik directly. The recommended public path is **Cloudflare Tunnel** to Traefik; nothing local needs port forwarding.
+- **TLS:** Traefik requests a wildcard certificate for `home.rehacek.dev` / `*.home.rehacek.dev` from Let's Encrypt using **Cloudflare DNS-01**. AdGuard provides plain DNS on `:53`; Traefik terminates TLS on `:80`/`:443`.
+
+### What you need from you (one-time)
+
+1. **Cloudflare API token** for `rehacek.dev` (see `docs/dns.md`). Add it as the GitHub secret `CF_DNS_API_TOKEN`.
+2. **AdGuard admin password.** Add it as the GitHub secret `ADGUARD_ADMIN_PASSWORD`.
+3. **LAN DNS:** point your router/DHCP server at `10.10.10.33`, or set DNS on clients manually. See `docs/dns.md`.
+4. Optional: change `dns.acme_email` in `config/infra.yaml` to your email for Let's Encrypt notices.
 
 ## Rotating SSH keys
 
