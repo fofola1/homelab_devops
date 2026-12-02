@@ -100,11 +100,8 @@ load_config_file() {
 load_config() {
 	local exported_client_id=${TS_OAUTH_CLIENT_ID:-}
 	local exported_client_secret=${TS_OAUTH_SECRET:-}
-	local exported_s3_url=${TF_STATE_S3_URL:-}
-	local exported_s3_name=${TF_STATE_S3_NAME:-}
 	local exported_s3_key_id=${TF_STATE_S3_KEY_ID:-}
 	local exported_s3_key_secret=${TF_STATE_S3_KEY_SECRET:-}
-	local exported_terraform_state_to_git=${TERRAFORM_STATE_TO_GIT:-}
 	local exported_host_key_fingerprint=${PROXMOX_HOST_KEY_FINGERPRINT:-}
 	local exported_proxmox_deploy_key=${GITHUB_PROXMOX_DEPLOY_KEY_PATH:-}
 	local exported_cloud_storage_deploy_key=${GITHUB_CLOUD_STORAGE_DEPLOY_KEY_PATH:-}
@@ -112,8 +109,8 @@ load_config() {
 	local exported_root_password_hash=${VM_ROOT_PASSWORD_HASH:-}
 	local exported_cf_dns_api_token=${CF_DNS_API_TOKEN:-}
 	local exported_adguard_admin_password=${ADGUARD_ADMIN_PASSWORD:-}
-	local example_client_id example_client_secret example_s3_url example_s3_name
-	local example_s3_key_id example_s3_key_secret example_terraform_state_to_git
+	local example_client_id example_client_secret
+	local example_s3_key_id example_s3_key_secret
 	local example_proxmox_deploy_key example_cloud_storage_deploy_key example_deploy_user
 
 	# The example file is tracked and usually holds placeholders; the local file
@@ -121,11 +118,8 @@ load_config() {
 	load_config_file "${report_config_file}.example"
 	example_client_id=${TS_OAUTH_CLIENT_ID:-}
 	example_client_secret=${TS_OAUTH_SECRET:-}
-	example_s3_url=${TF_STATE_S3_URL:-}
-	example_s3_name=${TF_STATE_S3_NAME:-}
 	example_s3_key_id=${TF_STATE_S3_KEY_ID:-}
 	example_s3_key_secret=${TF_STATE_S3_KEY_SECRET:-}
-	example_terraform_state_to_git=${TERRAFORM_STATE_TO_GIT:-}
 	example_proxmox_deploy_key=${GITHUB_PROXMOX_DEPLOY_KEY_PATH:-}
 	example_cloud_storage_deploy_key=${GITHUB_CLOUD_STORAGE_DEPLOY_KEY_PATH:-}
 	example_deploy_user=${PROXMOX_DEPLOY_USER:-}
@@ -133,14 +127,10 @@ load_config() {
 
 	TS_OAUTH_CLIENT_ID=$(first_non_empty "${TS_OAUTH_CLIENT_ID:-}" "${example_client_id}" "${exported_client_id}")
 	TS_OAUTH_SECRET=$(first_non_empty "${TS_OAUTH_SECRET:-}" "${example_client_secret}" "${exported_client_secret}")
-	TF_STATE_S3_URL=$(first_non_empty "${TF_STATE_S3_URL:-}" "${example_s3_url}" "${exported_s3_url}")
-	TF_STATE_S3_NAME=$(first_non_empty "${TF_STATE_S3_NAME:-}" "${example_s3_name}" "${exported_s3_name}")
 	TF_STATE_S3_KEY_ID=$(first_non_empty "${TF_STATE_S3_KEY_ID:-}" "${example_s3_key_id}" "${exported_s3_key_id}")
 	TF_STATE_S3_KEY_SECRET=$(first_non_empty "${TF_STATE_S3_KEY_SECRET:-}" "${TF_STATE_S3_SECRET:-}" \
 		"${example_s3_key_secret}" "${exported_s3_key_secret}")
 	unset TF_STATE_S3_SECRET
-	TERRAFORM_STATE_TO_GIT=$(first_non_empty "${TERRAFORM_STATE_TO_GIT:-}" \
-		"${example_terraform_state_to_git}" "${exported_terraform_state_to_git}")
 	PROXMOX_HOST_KEY_FINGERPRINT=$(first_non_empty "${PROXMOX_HOST_KEY_FINGERPRINT:-}" \
 		"${exported_host_key_fingerprint}")
 	GITHUB_PROXMOX_DEPLOY_KEY_PATH=$(first_non_empty "${exported_proxmox_deploy_key}" \
@@ -152,9 +142,6 @@ load_config() {
 	VM_ROOT_PASSWORD_HASH=$(first_non_empty "${exported_root_password_hash}" "${VM_ROOT_PASSWORD_HASH:-}")
 	CF_DNS_API_TOKEN=$(first_non_empty "${exported_cf_dns_api_token}" "${CF_DNS_API_TOKEN:-}")
 	ADGUARD_ADMIN_PASSWORD=$(first_non_empty "${exported_adguard_admin_password}" "${ADGUARD_ADMIN_PASSWORD:-}")
-	if [[ -n "${TF_STATE_S3_URL:-}" && -z "${TF_STATE_S3_NAME:-}" ]]; then
-		TF_STATE_S3_NAME=tfstate
-	fi
 	if [[ -z "${PROXMOX_DEPLOY_USER}" ]]; then
 		PROXMOX_DEPLOY_USER=$(sed -n 's/^[[:space:]]*deploy_user:[[:space:]]*"\([^"]*\)".*$/\1/p' "${infra_config_file}" | head -n 1)
 	fi
@@ -180,9 +167,6 @@ print_effective_config() {
 		VM_ROOT_PASSWORD_HASH "${VM_ROOT_PASSWORD_HASH:+provided by prepare-proxmox.sh}" \
 		CF_DNS_API_TOKEN "${CF_DNS_API_TOKEN:+provided}" \
 		ADGUARD_ADMIN_PASSWORD "${ADGUARD_ADMIN_PASSWORD:+provided}" \
-		TF_STATE_S3_URL "${TF_STATE_S3_URL:-}" \
-		TF_STATE_S3_NAME "${TF_STATE_S3_NAME:-}" \
-		TERRAFORM_STATE_TO_GIT "${TERRAFORM_STATE_TO_GIT:-true}" \
 		TF_STATE_S3_KEY_ID "${TF_STATE_S3_KEY_ID:+provided}" \
 		TF_STATE_S3_KEY_SECRET "${TF_STATE_S3_KEY_SECRET:+provided}"
 }
@@ -234,7 +218,7 @@ print_effective_config
 
 require_value TS_OAUTH_CLIENT_ID
 require_value TS_OAUTH_SECRET yes
-if [[ -n "${TF_STATE_S3_URL:-}" ]]; then
+if [[ -n "${TF_STATE_S3_KEY_ID:-}" ]]; then
 	require_value TF_STATE_S3_KEY_ID yes
 	require_value TF_STATE_S3_KEY_SECRET yes
 fi
@@ -345,11 +329,8 @@ if [[ -n "${ADGUARD_ADMIN_PASSWORD:-}" ]]; then
 	gh secret set ADGUARD_ADMIN_PASSWORD --repo "${repository}" --app actions --body "${ADGUARD_ADMIN_PASSWORD}"
 fi
 
-if [[ -n "${TF_STATE_S3_URL:-}" ]]; then
-	gh variable set TF_STATE_S3_URL --repo "${repository}" --body "${TF_STATE_S3_URL}"
-	gh variable set TF_STATE_S3_NAME --repo "${repository}" --body "${TF_STATE_S3_NAME:-}"
+if [[ -n "${TF_STATE_S3_KEY_ID:-}" ]]; then
 	gh secret set TF_STATE_S3_KEY_ID --repo "${repository}" --app actions --body "${TF_STATE_S3_KEY_ID}"
 	gh secret set TF_STATE_S3_KEY_SECRET --repo "${repository}" --app actions --body "${TF_STATE_S3_KEY_SECRET}"
-	gh variable set TERRAFORM_STATE_TO_GIT --repo "${repository}" --body "${TERRAFORM_STATE_TO_GIT:-true}"
 fi
 echo "GitHub repository configuration updated: ${repository}"

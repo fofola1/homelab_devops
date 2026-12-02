@@ -8,19 +8,9 @@ terraform {
     }
   }
 
-  backend "s3" {
-    bucket = "tfstate"
-    key    = "proxmox/terraform.tfstate"
-    region = "auto"
-
-    skip_credentials_validation = true
-    skip_metadata_api_check     = true
-    skip_region_validation      = true
-    skip_requesting_account_id  = true
-    skip_s3_checksum            = true
-    use_path_style              = true
-    use_lockfile                = true
-  }
+  # The backend settings live in backend.hcl so local runs and CI initialize it
+  # the same way: terraform init -backend-config=backend.hcl
+  backend "s3" {}
 }
 
 provider "proxmox" {
