@@ -47,7 +47,6 @@ jobs:
                           - 'prepare-proxmox-remote.sh'
                           - 'scripts/proxmox-known-hosts.sh'
                           - 'scripts/report-proxmox-state.sh'
-                          - 'scripts/terraform-state.sh'
                       ansible:
                           - 'ansible/**'
                           - 'config/**'
@@ -64,13 +63,9 @@ jobs:
         env:
             AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_S3_KEY_ID }}
             AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_S3_KEY_SECRET }}
-            AWS_ENDPOINT_URL_S3: ${{ vars.TF_STATE_S3_URL }}
-            TF_STATE_S3_NAME: ${{ vars.TF_STATE_S3_NAME || 'tfstate' }}
         steps:
             - name: "Checkout"
               uses: actions/checkout@v7.0.1
-            - name: "Restore Terraform state"
-              run: bash scripts/terraform-state.sh restore
             - name: "Connect to Tailscale"
               uses: tailscale/github-action@v4.4.0
               with:
@@ -83,11 +78,24 @@ jobs:
                   set -euo pipefail
                   source .github/versions.env
                   test -n "${TERRAFORM_VERSION}"
+                  test -n "${SOPS_VERSION}"
                   echo "terraform_version=${TERRAFORM_VERSION}" >> "$GITHUB_OUTPUT"
+                  echo "sops_version=${SOPS_VERSION}" >> "$GITHUB_OUTPUT"
             - name: "Setup Terraform"
               uses: hashicorp/setup-terraform@v4.0.1
               with:
                   terraform_version: ${{ steps.versions.outputs.terraform_version }}
+            - name: "Install SOPS"
+              env:
+                  SOPS_VERSION: ${{ steps.versions.outputs.sops_version }}
+              run: |
+                  set -euo pipefail
+                  binary="${RUNNER_TEMP}/sops"
+                  curl --fail --location --silent --show-error \
+                      --output "${binary}" \
+                      "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
+                  sudo install --mode 0755 "${binary}" /usr/local/bin/sops
+                  sops --version
             - name: "Prepare VM deploy SSH key"
               id: ssh-key
               env:
@@ -107,9 +115,31 @@ jobs:
                   TF_VAR_vm_deploy_ssh_public_key: ${{ steps.ssh-key.outputs.public_key }}
                   TF_VAR_vm_deploy_password: ${{ steps.ssh-key.outputs.bootstrap_password }}
               run: |
+                  set -euo pipefail
                   cd terraform
-                  terraform init -backend-config="bucket=${TF_STATE_S3_NAME}" -reconfigure -force-copy
+                  terraform init -backend-config=backend.hcl -input=false
                   terraform plan -out=tfplan
+            - name: "Encrypt plan"
+              env:
+                  SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+              run: |
+                  set -euo pipefail
+                  test -n "${SOPS_AGE_KEY}"
+                  recipient=$(grep --invert-match '^#' ../config/age.recipient | tr --delete '[:space:]')
+                  test -n "${recipient}" || recipient=$(tr --delete '[:space:]' < ../config/age.recipient)
+                  if [[ -z "${recipient}" ]]; then
+                      echo "::error::No age recipient found in config/age.recipient."
+                      exit 1
+                  fi
+                  sops --encrypt --input-type binary --output-type binary --age "${recipient}" tfplan > tfplan.enc
+                  rm --force tfplan
+            - name: "Upload encrypted plan"
+              uses: actions/upload-artifact@v4
+              with:
+                  name: "terraform-plan"
+                  path: "terraform/tfplan.enc"
+                  retention-days: 1
+                  if-no-files-found: error
 
     terraform-apply:
         name: "2. Terraform Apply"
@@ -118,66 +148,56 @@ jobs:
         environment: prod
         if: needs.detect-changes.outputs.terraform == 'true' || needs.detect-changes.outputs.force_deploy == 'true'
         runs-on: ubuntu-latest
-        permissions:
-            contents: write
         env:
             AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_S3_KEY_ID }}
             AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_S3_KEY_SECRET }}
-            AWS_ENDPOINT_URL_S3: ${{ vars.TF_STATE_S3_URL }}
-            TF_STATE_S3_NAME: ${{ vars.TF_STATE_S3_NAME || 'tfstate' }}
         steps:
             - name: "Checkout"
               uses: actions/checkout@v7.0.1
-            - name: "Restore Terraform state"
-              run: bash scripts/terraform-state.sh restore
-            - name: "Connect to Tailscale"
-              uses: tailscale/github-action@v4.4.0
-              with:
-                  oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-                  oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-                  tags: tag:proxmox-ci
             - name: "Load tool versions"
               id: versions
               run: |
                   set -euo pipefail
                   source .github/versions.env
                   test -n "${TERRAFORM_VERSION}"
+                  test -n "${SOPS_VERSION}"
                   echo "terraform_version=${TERRAFORM_VERSION}" >> "$GITHUB_OUTPUT"
+                  echo "sops_version=${SOPS_VERSION}" >> "$GITHUB_OUTPUT"
             - name: "Setup Terraform"
               uses: hashicorp/setup-terraform@v4.0.1
               with:
                   terraform_version: ${{ steps.versions.outputs.terraform_version }}
-            - name: "Prepare VM deploy SSH key"
-              id: ssh-key
+            - name: "Install SOPS"
               env:
-                  CLOUD_STORAGE_DEPLOY_SSH_KEY: ${{ secrets.CLOUD_STORAGE_DEPLOY_SSH_KEY }}
+                  SOPS_VERSION: ${{ steps.versions.outputs.sops_version }}
               run: |
                   set -euo pipefail
-                  test -n "${CLOUD_STORAGE_DEPLOY_SSH_KEY}"
-                  public_key=$(ssh-keygen -y -f <(printf '%s\n' "${CLOUD_STORAGE_DEPLOY_SSH_KEY}"))
-                  test -n "${public_key}"
-                  bootstrap_password=$(printf '%s' "${CLOUD_STORAGE_DEPLOY_SSH_KEY}" | sha256sum | cut -d' ' -f1)
-                  echo "::add-mask::${bootstrap_password}"
-                  echo "public_key=${public_key}" >> "$GITHUB_OUTPUT"
-                  echo "bootstrap_password=${bootstrap_password}" >> "$GITHUB_OUTPUT"
+                  binary="${RUNNER_TEMP}/sops"
+                  curl --fail --location --silent --show-error \
+                      --output "${binary}" \
+                      "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
+                  sudo install --mode 0755 "${binary}" /usr/local/bin/sops
+                  sops --version
+            - name: "Download encrypted plan"
+              uses: actions/download-artifact@v4
+              with:
+                  name: "terraform-plan"
+                  path: "terraform"
             - name: "Terraform Init & Apply"
               env:
+                  SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
                   PROXMOX_VE_API_TOKEN: ${{ secrets.PVE_API_TOKEN_ID }}=${{ secrets.PVE_API_TOKEN_SECRET }}
-                  TF_VAR_vm_deploy_ssh_public_key: ${{ steps.ssh-key.outputs.public_key }}
-                  TF_VAR_vm_deploy_password: ${{ steps.ssh-key.outputs.bootstrap_password }}
               run: |
+                  set -euo pipefail
+                  test -n "${SOPS_AGE_KEY}"
                   cd terraform
-                  terraform init -backend-config="bucket=${TF_STATE_S3_NAME}" -reconfigure -force-copy
-                  # Regenerate the plan in this job instead of uploading the plan
-                  # file as an artifact: this repository is public and plan files
-                  # contain sensitive variable values.
-                  terraform plan -out=tfplan
+                  test -s tfplan.enc
+                  sops --decrypt --input-type binary --output-type binary tfplan.enc > tfplan
+                  rm --force tfplan.enc
+                  terraform init -backend-config=backend.hcl -input=false
+                  # Applies exactly the reviewed plan; nothing is re-planned here
+                  # and no plaintext plan leaves the runner.
                   terraform apply -auto-approve tfplan
-            - name: "Save Terraform state"
-              if: always()
-              env:
-                  TERRAFORM_STATE_TO_GIT: ${{ vars.TERRAFORM_STATE_TO_GIT }}
-              run: bash scripts/terraform-state.sh save
 
     ansible:
         name: "3. Run Ansible (Docker)"

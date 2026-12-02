@@ -42,23 +42,25 @@ The two deployment keys are independent: `PROXMOX_DEPLOY_SSH_KEY` is authorized 
 
 State is stored in the S3 backend configured in `terraform/main.tf`, which points at a Cloudflare R2 bucket (S3-compatible API). The plan and apply jobs of the CD pipeline use that backend, so the state is read from and written to the bucket directly.
 
-The state is mirrored to the dedicated `terraform-state` git branch as well; uploading to that branch can be disabled with the `TERRAFORM_STATE_TO_GIT` repository variable. Do not delete the branch: Terraform would no longer know about the existing template and VM and the next apply would try to create them again.
+The bucket, state key, and endpoint are committed in `terraform/backend.hcl`; only the R2 access key pair is stored in GitHub secrets. The state is never mirrored to a git branch, because this repository is public.
 
 The state contains only infrastructure attributes (VM configuration and the cloud-init public key), plus a masked placeholder for the bootstrap password derived from the VM deployment key. It does not contain the Proxmox API token, the password itself, or any S3 credential.
 
-The plan file is intentionally not uploaded as a workflow artifact. This repository is public and Terraform plan files contain sensitive variable values, so the apply job regenerates the plan locally.
+Terraform plans contain sensitive variable values, so the plan job encrypts `tfplan` with age (SOPS binary mode) to the recipient in `config/age.recipient` and uploads only `tfplan.enc`. The apply job decrypts it with the `SOPS_AGE_KEY` secret and applies that exact plan; it never re-plans, and the plaintext plan exists only inside a runner.
 
 ### S3 state backend setup
 
-The optional S3 setup is configured in `report-proxmox-state.conf` through the repository variable `TF_STATE_S3_URL` (S3 endpoint URL), the repository variable `TF_STATE_S3_NAME` (S3 bucket name, defaults to `tfstate` when unset), the secret `TF_STATE_S3_KEY_ID` (R2 access key ID), and the secret `TF_STATE_S3_KEY_SECRET` (R2 secret access key). Values missing from `report-proxmox-state.conf` are read from `report-proxmox-state.conf.example`; `TF_STATE_S3_SECRET` is accepted as an alias for `TF_STATE_S3_KEY_SECRET`. The R2 API token provides the access key ID and secret access key that the Terraform S3 backend uses; no separate token is required.
+The backend settings live in `terraform/backend.hcl`: bucket, state key, the Cloudflare R2 endpoint, and the S3 compatibility flags. None of them are credentials, so they are committed. Only the access key pair is secret: `TF_STATE_S3_KEY_ID` and `TF_STATE_S3_KEY_SECRET` are uploaded as GitHub secrets by `report-proxmox-state.sh` and exported as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` by the Terraform jobs.
 
-After configuring the backend, verify it with a test run before relying on it:
+Verify the backend locally before relying on it:
 
 ```bash
-bash scripts/terraform-state.sh test
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
+terraform -chdir=terraform init -backend-config=backend.hcl
+terraform -chdir=terraform state list
 ```
 
-The test initializes the Terraform backend and creates an empty state in the bucket, the same way the pipeline initializes the backend. If the test fails, the script exits with an error and no state is used. If it succeeds, the state upload to the `terraform-state` git branch can be disabled with the `TERRAFORM_STATE_TO_GIT` repository variable.
+The test initializes the backend the same way the pipeline does and lists the state. If it fails, no state is used.
 
 ## SSH host keys
 
@@ -91,7 +93,7 @@ The cloud storage VM gets a static address, so cloud-init does not learn DNS fro
 - **`Failed to update the package cache`:** check the network diagnostics that the Ansible job prints before the package tasks. If the VM cannot reach its gateway, fix the gateway from `cloud_storage.network.gateway` in `config/infra.yaml`; if the configured resolver does not answer, the playbook falls back to `1.1.1.1`.
 - **Permission check failed (`/sdn/zones/localnetwork/vmbr0`, `SDN.Use`):** the SDN ACL is created during setup. Re-run `./prepare-proxmox.sh` from a machine that can reach the host.
 - **Locked out of SSH:** root SSH is disabled by design. Use the Proxmox console/noVNC with the root password, or log in as `access.admin_user` with the committed keys. To restore access, reinstall a key for the administrator account from the console.
-- **VM already exists:** restore the `terraform-state` branch or import the existing VM manually before applying again.
+- **VM already exists:** import the existing VM into the state manually before applying again.
 
 ## Monitoring LXC
 

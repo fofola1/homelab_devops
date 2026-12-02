@@ -114,15 +114,12 @@ The interactive setup writes these repository variables from `report-proxmox-sta
 | --- | --- |
 | `TS_PROXMOX_HOSTNAME` | Proxmox host address over Tailscale (fetched automatically during setup). |
 | `PROXMOX_HOST_KEY_FINGERPRINT` | Pinned Proxmox host key fingerprint (fetched automatically during setup). |
-| `TF_STATE_S3_URL` | S3 endpoint URL when the optional S3 state backend is used. |
-| `TF_STATE_S3_NAME` | S3 bucket name when the optional S3 state backend is used (defaults to `tfstate`). |
-| `TERRAFORM_STATE_TO_GIT` | Whether to mirror the Terraform state to the `terraform-state` branch; default `true`. |
 
 It also creates the secrets `PROXMOX_DEPLOY_SSH_KEY`, `CLOUD_STORAGE_DEPLOY_SSH_KEY`, `PROXMOX_KNOWN_HOSTS`, `PVE_API_TOKEN`, `PVE_API_TOKEN_ID`, `PVE_API_TOKEN_SECRET`, `VM_ROOT_PASSWORD_HASH`, `TS_OAUTH_CLIENT_ID`, and `TS_OAUTH_SECRET`. The DNS stack additionally uses the secrets `CF_DNS_API_TOKEN` (Cloudflare API token for DNS-01) and `ADGUARD_ADMIN_PASSWORD` (AdGuard Home admin password); `report-proxmox-state.sh` uploads them when set, or add them with `gh secret set CF_DNS_API_TOKEN` / `gh secret set ADGUARD_ADMIN_PASSWORD`. The setup reads `VM_ROOT_PASSWORD` from `report-proxmox-state.conf` (or prompts once when it is unset) and uploads its hash as `VM_ROOT_PASSWORD_HASH`, which sets the root password on the Cloud Storage VM for console break-glass.
 
 The administrator public keys are committed under `config/ssh/admin/` (one or more `*.pub` files). They are public by design; private keys must never be committed.
 
-When the optional S3 state backend is configured, it also creates the repository variable `TF_STATE_S3_URL`, the repository variable `TF_STATE_S3_NAME`, the secret `TF_STATE_S3_KEY_ID`, and the secret `TF_STATE_S3_KEY_SECRET`. The S3 values are read from `report-proxmox-state.conf`, with `report-proxmox-state.conf.example` used as a fallback for values that are empty there.
+It also creates the secrets `TF_STATE_S3_KEY_ID` and `TF_STATE_S3_KEY_SECRET`, the Cloudflare R2 access key pair for the Terraform S3 backend. The bucket, state key, and endpoint are committed in `terraform/backend.hcl`, so no repository variable is needed for them.
 
 ## VM templates
 
@@ -183,11 +180,11 @@ A separate Alpine VM named `dns` runs **AdGuard Home** (DNS) and **Traefik** (lo
 
 ## Terraform state
 
-State is stored in the S3 backend configured in `terraform/main.tf` (Cloudflare R2) and is read and written by the Terraform plan and apply jobs during deployment.
+State lives in the S3 backend (Cloudflare R2) configured in `terraform/backend.hcl`; both Terraform jobs initialize it with `terraform init -backend-config=backend.hcl`. The state is never mirrored to a git branch, because this repository is public.
 
-The state is mirrored to the dedicated `terraform-state` git branch as well; uploading to that branch can be disabled with the `TERRAFORM_STATE_TO_GIT` repository variable. Do not delete the branch: Terraform would no longer know about the existing template and VM, and the next apply would try to create them again.
+The plan job writes `tfplan`, encrypts it with age to the recipient in `config/age.recipient` using SOPS, and uploads only `tfplan.enc` as a short-lived artifact. The apply job downloads it, decrypts it with `SOPS_AGE_KEY`, and runs `terraform apply` on exactly that plan, so the reviewed plan is the plan that is applied and no plaintext plan ever leaves the runner.
 
-The state contains only infrastructure attributes, the cloud-init public key, and a masked placeholder for the bootstrap password derived from `CLOUD_STORAGE_DEPLOY_SSH_KEY` — not the Proxmox API token, the password itself, or any S3 credential. Plan files are not uploaded as artifacts because this repository is public and plans contain sensitive values; the apply job regenerates the plan locally.
+The state contains only infrastructure attributes, the cloud-init public key, and a masked placeholder for the bootstrap password derived from `CLOUD_STORAGE_DEPLOY_SSH_KEY` — not the Proxmox API token, the password itself, or any S3 credential.
 
 ## Local validation
 
@@ -207,6 +204,6 @@ shellcheck scripts/*.sh prepare-proxmox.sh prepare-proxmox-remote.sh
 - **Cannot SSH to the Cloud Storage VM:** use the administrator account or the deployment key from `CLOUD_STORAGE_DEPLOY_SSH_KEY`. The deployment user is `access.deploy_user`; `alpine` is only the temporary bootstrap account and is locked once Ansible runs. If bootstrap fails, check that `cloud_storage.bootstrap_user` matches the image user and that `apk add sudo` can reach the repositories.
 - **Cloud-init reports `status: error`:** the CD pipeline waits for cloud-init but reports its status instead of failing; Ansible fixes DNS and packages itself and prints the detailed status. Check that output and verify `cloud_storage.network.gateway` in `config/infra.yaml` if packages still fail.
 - **Failed to update the package cache:** the VM has a static address, so Terraform and Ansible configure DNS explicitly. Check the network diagnostics the Ansible job prints and verify the gateway from `cloud_storage.network.gateway` in `config/infra.yaml`.
-- **VM already exists:** restore the `terraform-state` branch, or import the existing VM, before applying again.
+- **VM already exists:** import the existing VM into the state before applying again.
 
 More recovery notes are in [`docs/deployment.md`](docs/deployment.md).
