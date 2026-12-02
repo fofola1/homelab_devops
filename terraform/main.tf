@@ -24,13 +24,18 @@ terraform {
 }
 
 provider "proxmox" {
-  endpoint  = var.proxmox_api_url
-  api_token = var.proxmox_api_token
-  insecure  = var.proxmox_tls_insecure
+  # The API token comes from PROXMOX_VE_API_TOKEN, because provider
+  # configuration cannot read it from the SOPS data source.
+  endpoint = "https://${local.cfg.proxmox.host}:8006/"
+  insecure = var.proxmox_tls_insecure
 }
 
 locals {
   cfg = yamldecode(file("${path.module}/../config/infra.yaml"))
+
+  # Cloud image profile selected by cloud_storage.template. Keeping the
+  # profiles in YAML lets Terraform read the active one directly.
+  template = yamldecode(file("${path.module}/templates/${local.cfg.cloud_storage.template}.yaml"))
 
   proxmox_node       = local.cfg.proxmox.node
   vm_id              = local.cfg.cloud_storage.id
@@ -75,10 +80,24 @@ locals {
   dns_bootstrap_user = local.cfg.dns.bootstrap_user
 }
 
+# Cloud image for the managed template. Downloading through the provider
+# replaces the previous curl + upload step in the CD workflow.
+resource "proxmox_virtual_environment_download_file" "cloud_template_image" {
+  content_type        = "import"
+  datastore_id        = local.vm_image_datastore
+  node_name           = local.proxmox_node
+  url                 = local.template.image_url
+  file_name           = local.template.image_file_name
+  checksum            = local.template.image_checksum
+  checksum_algorithm  = local.template.image_checksum_algorithm
+  overwrite_unmanaged = true
+  upload_timeout      = 1800
+}
+
 resource "proxmox_virtual_environment_vm" "template" {
-  name      = var.template.name
+  name      = local.template.name
   node_name = local.proxmox_node
-  vm_id     = var.template.vm_id
+  vm_id     = local.template.vm_id
   started   = false
   template  = true
 
@@ -93,7 +112,7 @@ resource "proxmox_virtual_environment_vm" "template" {
   disk {
     datastore_id = local.vm_datastore
     file_format  = "raw"
-    import_from  = "${local.vm_image_datastore}:import/${var.template.image_file_name}"
+    import_from  = proxmox_virtual_environment_download_file.cloud_template_image.id
     interface    = "scsi0"
   }
 
