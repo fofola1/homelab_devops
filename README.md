@@ -17,7 +17,7 @@ Terraform provisions a cloud image template and a cloud storage VM on Proxmox, A
 
 ## How the pipelines work
 
-- **CI - Validate** runs on pushes and pull requests to `main` and `dev` and checks Terraform formatting/validation, Ansible lint, compose file validity, the repository layout, and shell scripts with shellcheck.
+- **CI - Validate** runs on pushes and pull requests to `main` and `dev` and checks Terraform formatting/validation, `config/infra.yaml` against `config/infra.schema.json`, GitHub workflow syntax with actionlint, Ansible lint, compose file validity, the repository layout, and shell scripts with shellcheck.
 - **CD - Deploy to Proxmox** runs on pushes to `main` or manually with `workflow_dispatch`. The `force_deploy` input deploys every stage even when change detection finds nothing. The default development branch is `dev`, so day-to-day deployments are started manually from it.
 
 The CD pipeline detects changes and then runs four deployment stages: Terraform plan, Terraform apply, Ansible, and the compose deployment. Each deployment stage joins the Tailscale network with the tagged runner identity. The Proxmox node is used as an SSH jump host for the Cloud Storage VM, so the VM never needs to be reachable from the public internet.
@@ -62,7 +62,7 @@ The setup script asks you to review `config/infra.yaml` and `report-proxmox-stat
 
 ## Configuration
 
-The Proxmox node, ZFS pool, Cloud Storage VM, and access accounts live in the committed [`config/infra.yaml`](config/infra.yaml):
+The Proxmox node, ZFS pool, Cloud Storage VM, and access accounts live in the committed [`config/infra.yaml`](config/infra.yaml). CI validates the file against [`config/infra.schema.json`](config/infra.schema.json), so a missing key or a wrong value type fails the pull request before it reaches a deployment:
 
 ```yaml
 access:
