@@ -27,12 +27,3 @@ variable "vm_network_bridge" {
   type    = string
   default = "vmbr0"
 }
-
-variable "vm_deploy_ssh_public_key" {
-  type = string
-}
-
-variable "vm_deploy_password" {
-  type      = string
-  sensitive = true
-}

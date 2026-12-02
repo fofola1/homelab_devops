@@ -1,27 +1,31 @@
 all:
+  vars:
+    # config/infra.yaml is the single source of truth for host addresses and
+    # access users; nothing here is duplicated into the workflow.
+    infra: "{{ lookup('file', inventory_dir + '/../../config/infra.yaml') | from_yaml }}"
   children:
     cloud_storage_hosts:
       hosts:
         cloud_storage_vm:
-          ansible_host: "{{ lookup('env', 'CLOUD_STORAGE_HOST_IP') }}"
-          ansible_user: "{{ lookup('env', 'CLOUD_STORAGE_DEPLOY_USER') }}"
+          ansible_host: "{{ infra.cloud_storage.network.ip }}"
+          ansible_user: "{{ infra.access.deploy_user }}"
     proxmox_hosts:
       hosts:
         proxmox:
-          ansible_host: "{{ lookup('env', 'TS_PROXMOX_HOSTNAME') }}"
-          ansible_user: "{{ lookup('env', 'PROXMOX_DEPLOY_USER') }}"
+          ansible_host: "{{ infra.proxmox.host }}"
+          ansible_user: "{{ infra.access.deploy_user }}"
     monitoring_hosts:
       hosts:
         monitoring_vm:
-          ansible_host: "{{ lookup('env', 'MONITORING_HOST_IP') }}"
+          ansible_host: "{{ infra.monitoring.ip }}"
           ansible_user: root
     playground_hosts:
       hosts:
         playground_vm:
-          ansible_host: "{{ lookup('env', 'PLAYGROUND_HOST_IP') }}"
+          ansible_host: "{{ infra.playground.ip }}"
           ansible_user: debian
     dns_hosts:
       hosts:
         dns_vm:
-          ansible_host: "{{ lookup('env', 'DNS_HOST_IP') }}"
-          ansible_user: "{{ lookup('env', 'DNS_DEPLOY_USER') }}"
+          ansible_host: "{{ infra.dns.ip }}"
+          ansible_user: "{{ infra.access.deploy_user }}"

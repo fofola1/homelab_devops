@@ -8,7 +8,9 @@
     - ../config/infra.yaml
 
   vars:
-    adguard_admin_password: "{{ lookup('env', 'ADGUARD_ADMIN_PASSWORD') }}"
+    # Decrypted on the controller only; never written to the repository.
+    secrets: "{{ lookup('community.sops.sops', playbook_dir ~ '/../config/secrets.enc.yaml') | from_yaml }}"
+    adguard_admin_password: "{{ secrets.adguard_admin_password }}"
 
   pre_tasks:
     - name: Wait for cloud-init to finish
@@ -36,7 +38,7 @@
           - dns.ip | length > 0
           - access.admin_user | length > 0
           - access.deploy_user | length > 0
-          - lookup('env', 'ADGUARD_ADMIN_PASSWORD') | length >= 8
+          - adguard_admin_password | length >= 8
           - query('fileglob', playbook_dir + '/../' + access.admin_authorized_keys_dir + '/*.pub') | length > 0
         fail_msg: >-
           The DNS deployment paths, domain, address, access users, AdGuard
@@ -49,8 +51,8 @@
     - name: Set the root console password
       ansible.builtin.user:
         name: root
-        password: "{{ lookup('env', 'VM_ROOT_PASSWORD_HASH') }}"
-      when: lookup('env', 'VM_ROOT_PASSWORD_HASH') | length > 0
+        password: "{{ secrets.vm_root_password_hash }}"
+      when: secrets.vm_root_password_hash | length > 0
 
     - name: Inspect the VM network configuration
       ansible.builtin.command:

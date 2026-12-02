@@ -1,34 +1,30 @@
 # Copy this file to report-proxmox-state.conf and fill it in.
-# The real file is gitignored because it can contain OAuth credentials.
-# Values that describe the Proxmox setup itself live in config/infra.yaml.
-# TS_PROXMOX_HOSTNAME and PROXMOX_HOST_KEY_FINGERPRINT are fetched automatically
-# from the Proxmox host during ./prepare-proxmox.sh and do not need to be set here.
+# The real file is gitignored because it holds credentials.
+#
+# scripts/report-proxmox-state.sh reads this file, collects the rest from the
+# Proxmox host, and writes config/secrets.enc.yaml (encrypted with the age
+# recipient in .sops.yaml). Commit the encrypted file; never commit this one.
+#
+# Proxmox node, addresses, VM sizes, and access users live in config/infra.yaml.
+# The Proxmox host address and its SSH host keys are fetched automatically.
 
-# Required by every GitHub Actions deployment job to join the Tailscale network.
-# Create an OAuth client in Tailscale with permission to authenticate the tagged runner.
-# Set these here or export them in your shell (exported values are used when empty).
+# Required: Tailscale OAuth client that lets the tagged CI runner join the
+# network. Create it with permission to authenticate nodes tagged tag:proxmox-ci.
 TS_OAUTH_CLIENT_ID=
 TS_OAUTH_SECRET=
-# Root password for console access on the Cloud Storage VM. It is hashed and
-# uploaded as VM_ROOT_PASSWORD_HASH. Set it in report-proxmox-state.conf, not
-# in this example file. Leave blank to be prompted once.
-VM_ROOT_PASSWORD=
-# Required: local private-key paths, or "generate" to create temporary Ed25519 keys.
-# The host key is authorized for the deployment user on Proxmox; the VM key is
-# injected into every VM by Terraform (Cloud Storage, DNS, Playground, monitoring).
-GITHUB_PROXMOX_DEPLOY_KEY_PATH=generate
-GITHUB_CLOUD_STORAGE_DEPLOY_KEY_PATH=generate
 
-# Optional: Cloudflare API token for Traefik DNS-01 certificates.
-# Needs Zone:DNS:Edit and Zone:Zone:Read on the rehacek.dev zone.
-# Uploaded as the GitHub secret CF_DNS_API_TOKEN when publishing.
-CF_DNS_API_TOKEN=
-# AdGuard Home admin password. Uploaded as the GitHub secret
-# ADGUARD_ADMIN_PASSWORD when publishing. Leave blank to set it manually.
-ADGUARD_ADMIN_PASSWORD=
+# Required: local private-key paths, or "generate" to create temporary Ed25519
+# keys. The host key is authorized for the deployment user on Proxmox; the VM
+# key is injected into the Cloud Storage VM by Terraform.
+GITHUB_PROXMOX_DEPLOY_KEY_PATH=
+GITHUB_CLOUD_STORAGE_DEPLOY_KEY_PATH=
 
-# Credentials for the S3 backend (Cloudflare R2) that stores the Terraform
-# state. The bucket, key, and endpoint are committed in terraform/backend.hcl;
-# only the access key pair goes into GitHub secrets.
+# Required: Cloudflare R2 access key pair for the Terraform S3 backend. The
+# bucket, state key, and endpoint are committed in terraform/backend.hcl.
 TF_STATE_S3_KEY_ID=
 TF_STATE_S3_KEY_SECRET=
+
+# Required for the DNS stack: Cloudflare API token (DNS-01) and the AdGuard
+# Home admin password.
+CF_DNS_API_TOKEN=
+ADGUARD_ADMIN_PASSWORD=
