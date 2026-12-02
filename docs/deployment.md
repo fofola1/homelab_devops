@@ -7,7 +7,7 @@ The deployment pipeline is defined in `.github/workflows/deploy.yml` and has fou
 3. **Run Ansible (Cloud Storage)** installs Docker Engine on the new VM, creates the administrator account, loads the virtiofs kernel module, and prepares the shared storage mounts and the deployment directory.
 4. **Deploy Cloud Storage Workloads** copies `docker/cloud-storage/` to the VM and runs `docker compose up`.
 
-The Terraform stages resolve the template profile selected by the `cloud_storage.template` value in `config/infra.yaml` from `terraform/templates/` before planning and uploading the cloud image; the image URL, file name, checksum, and checksum algorithm therefore live only in the profile file.
+Terraform reads `config/infra.yaml` and the template profile selected by `cloud_storage.template` from `terraform/templates/<name>.yaml` with `yamldecode()`. The workflow does not parse either file; it only runs `terraform plan` and `terraform apply`. The image URL, file name, checksum, and checksum algorithm live only in the profile file, and `proxmox_virtual_environment_download_file` downloads and verifies the image on the Proxmox node.
 
 ## ZFS pool (host storage)
 

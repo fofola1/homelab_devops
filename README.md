@@ -72,6 +72,7 @@ access:
 
 proxmox:
   node: "nas"
+  host: "100.119.238.101"
   zfs:
     raid_level: "raidz1"
     drives:
@@ -125,16 +126,16 @@ When the optional S3 state backend is configured, it also creates the repository
 
 ## VM templates
 
-The first CD run downloads the selected cloud image, uploads it to Proxmox, and creates a reusable template through Terraform. The cloud storage VM is then cloned from that managed template, so a clean Proxmox installation does not require a pre-existing template.
+The first CD run downloads the selected cloud image with the Proxmox provider (`proxmox_virtual_environment_download_file`) and creates a reusable template through Terraform. The cloud storage VM is then cloned from that managed template, so a clean Proxmox installation does not require a pre-existing template.
 
-Template profiles live in `terraform/templates/` and each `.tfvars` file holds one `template` object with the image URL, file name, checksum, and Proxmox VM ID for that image. The profile used by the deployment is selected with the `cloud_storage.template` value in `config/infra.yaml` (default `alpine-324`), which holds the profile file name without the `.tfvars` suffix (for example `alpine-324`).
+Template profiles live in `terraform/templates/` and each `.yaml` file holds the image URL, file name, checksum, and Proxmox VM ID for that image. The profile used by the deployment is selected with the `cloud_storage.template` value in `config/infra.yaml` (default `alpine-324`), which holds the profile file name without the `.yaml` suffix (for example `alpine-324`). Terraform reads both files with `yamldecode()`, so no workflow step parses them.
 
 To add or switch a template:
 
-1. Add `terraform/templates/<name>.tfvars` with the `template` object for the new image.
+1. Add `terraform/templates/<name>.yaml` with the image URL, file name, checksum, algorithm, name, and VM ID.
 2. Set `cloud_storage.template` in `config/infra.yaml` to `<name>`.
 
-The CD workflow resolves the selected profile, uploads its image, and plans and applies the VM from it, so adding or changing a template only ever touches the new profile file and the repository variable. VM address, ID, storage, gateway, and deployment settings remain in `config/infra.yaml`.
+Terraform downloads and verifies the selected image, then plans and applies the VM from it, so adding or changing a template only touches the new profile file and `config/infra.yaml`. VM address, ID, storage, gateway, deployment settings, and the Proxmox host address remain in `config/infra.yaml`.
 
 Changing the `cloud_storage.template` value in `config/infra.yaml` requires a manual workflow run (`workflow_dispatch`) to trigger a deployment.
 

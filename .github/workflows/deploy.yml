@@ -101,83 +101,15 @@ jobs:
                   echo "::add-mask::${bootstrap_password}"
                   echo "public_key=${public_key}" >> "$GITHUB_OUTPUT"
                   echo "bootstrap_password=${bootstrap_password}" >> "$GITHUB_OUTPUT"
-            - name: "Resolve template profile"
-              id: template
-              run: |
-                  set -euo pipefail
-                  template_name="$(yq '.cloud_storage.template' config/infra.yaml)"
-                  template_name="${template_name:-alpine-324}"
-                  template_file="terraform/templates/${template_name}.tfvars"
-                  test -f "${template_file}"
-                  image_url=$(sed -n 's|^[[:space:]]*image_url[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_file_name=$(sed -n 's|^[[:space:]]*image_file_name[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_checksum=$(sed -n 's|^[[:space:]]*image_checksum[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_checksum_algorithm=$(sed -n 's|^[[:space:]]*image_checksum_algorithm[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  test -n "${image_url}"
-                  test -n "${image_file_name}"
-                  test -n "${image_checksum}"
-                  test -n "${image_checksum_algorithm}"
-                  echo "name=${template_name}" >> "${GITHUB_OUTPUT}"
-                  echo "tfvars=templates/${template_name}.tfvars" >> "${GITHUB_OUTPUT}"
-                  echo "image_url=${image_url}" >> "${GITHUB_OUTPUT}"
-                  echo "image_file_name=${image_file_name}" >> "${GITHUB_OUTPUT}"
-                  echo "image_checksum=${image_checksum}" >> "${GITHUB_OUTPUT}"
-                  echo "image_checksum_algorithm=${image_checksum_algorithm}" >> "${GITHUB_OUTPUT}"
-
-            - name: "Resolve infrastructure configuration"
-              id: infra
-              run: |
-                  set -euo pipefail
-                  echo "proxmox_node=$(yq '.proxmox.node' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_id=$(yq '.cloud_storage.id' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_datastore=$(yq '.cloud_storage.datastore' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_image_datastore=$(yq '.cloud_storage.image_datastore' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_host_ip=$(yq '.cloud_storage.network.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_ipv4_cidr=$(yq '.cloud_storage.network.cidr' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_ipv4_gateway=$(yq '.cloud_storage.network.gateway' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_deploy_path=$(yq '.cloud_storage.deploy.path' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_deploy_user=$(yq '.access.deploy_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-            - name: "Upload cloud image to Proxmox"
-              env:
-                  PROXMOX_API_URL: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/api2/json
-                  PROXMOX_API_TOKEN: ${{ secrets.PVE_API_TOKEN }}
-                  PROXMOX_NODE: ${{ steps.infra.outputs.proxmox_node }}
-                  IMAGE_DATASTORE: ${{ steps.infra.outputs.cloud_storage_image_datastore }}
-                  IMAGE_URL: ${{ steps.template.outputs.image_url }}
-                  IMAGE_FILE_NAME: ${{ steps.template.outputs.image_file_name }}
-                  IMAGE_SHA512: ${{ steps.template.outputs.image_checksum }}
-                  IMAGE_CHECKSUM_ALGORITHM: ${{ steps.template.outputs.image_checksum_algorithm }}
-              run: |
-                  set -euo pipefail
-                  image_path="${RUNNER_TEMP}/${IMAGE_FILE_NAME}"
-                  curl --fail --location --retry 5 --output "${image_path}" "${IMAGE_URL}"
-                  printf '%s  %s\n' "${IMAGE_SHA512}" "${image_path}" | "${IMAGE_CHECKSUM_ALGORITHM}sum" --check --status
-                  auth_header="Authorization: PVEAPIToken=${PROXMOX_API_TOKEN}"
-                  content_url="${PROXMOX_API_URL}/nodes/${PROXMOX_NODE}/storage/${IMAGE_DATASTORE}/content?content=import"
-                  content_response=$(mktemp)
-                  trap 'rm -f "${content_response}"' EXIT
-                  curl --insecure --fail-with-body --silent --show-error --header "${auth_header}" \
-                      "${content_url}" > "${content_response}"
-                  if ! jq -e --arg volume "${IMAGE_DATASTORE}:import/${IMAGE_FILE_NAME}" \
-                      '.data[] | select(.volid == $volume)' "${content_response}" >/dev/null; then
-                      curl --insecure --fail-with-body --silent --show-error --header "${auth_header}" \
-                          --form "content=import" \
-                          --form "filename=@${image_path}" \
-                          "${PROXMOX_API_URL}/nodes/${PROXMOX_NODE}/storage/${IMAGE_DATASTORE}/upload"
-                  fi
             - name: "Terraform Init & Plan"
               env:
-                  PM_API_URL: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/
-                  PM_API_TOKEN_ID: ${{ secrets.PVE_API_TOKEN_ID }}
-                  PM_API_TOKEN_SECRET: ${{ secrets.PVE_API_TOKEN_SECRET }}
-                  TF_VAR_proxmox_api_url: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/
-                  TF_VAR_proxmox_api_token: ${{ secrets.PVE_API_TOKEN_ID }}=${{ secrets.PVE_API_TOKEN_SECRET }}
+                  PROXMOX_VE_API_TOKEN: ${{ secrets.PVE_API_TOKEN_ID }}=${{ secrets.PVE_API_TOKEN_SECRET }}
                   TF_VAR_vm_deploy_ssh_public_key: ${{ steps.ssh-key.outputs.public_key }}
                   TF_VAR_vm_deploy_password: ${{ steps.ssh-key.outputs.bootstrap_password }}
               run: |
                   cd terraform
                   terraform init -backend-config="bucket=${TF_STATE_S3_NAME}" -reconfigure -force-copy
-                  terraform plan -var-file="${{ steps.template.outputs.tfvars }}" -out=tfplan
+                  terraform plan -out=tfplan
 
     terraform-apply:
         name: "2. Terraform Apply"
@@ -228,35 +160,9 @@ jobs:
                   echo "::add-mask::${bootstrap_password}"
                   echo "public_key=${public_key}" >> "$GITHUB_OUTPUT"
                   echo "bootstrap_password=${bootstrap_password}" >> "$GITHUB_OUTPUT"
-            - name: "Resolve template profile"
-              id: template
-              run: |
-                  set -euo pipefail
-                  template_name="$(yq '.cloud_storage.template' config/infra.yaml)"
-                  template_name="${template_name:-alpine-324}"
-                  template_file="terraform/templates/${template_name}.tfvars"
-                  test -f "${template_file}"
-                  image_url=$(sed -n 's|^[[:space:]]*image_url[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_file_name=$(sed -n 's|^[[:space:]]*image_file_name[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_checksum=$(sed -n 's|^[[:space:]]*image_checksum[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_checksum_algorithm=$(sed -n 's|^[[:space:]]*image_checksum_algorithm[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  test -n "${image_url}"
-                  test -n "${image_file_name}"
-                  test -n "${image_checksum}"
-                  test -n "${image_checksum_algorithm}"
-                  echo "name=${template_name}" >> "${GITHUB_OUTPUT}"
-                  echo "tfvars=templates/${template_name}.tfvars" >> "${GITHUB_OUTPUT}"
-                  echo "image_url=${image_url}" >> "${GITHUB_OUTPUT}"
-                  echo "image_file_name=${image_file_name}" >> "${GITHUB_OUTPUT}"
-                  echo "image_checksum=${image_checksum}" >> "${GITHUB_OUTPUT}"
-                  echo "image_checksum_algorithm=${image_checksum_algorithm}" >> "${GITHUB_OUTPUT}"
             - name: "Terraform Init & Apply"
               env:
-                  PM_API_URL: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/
-                  PM_API_TOKEN_ID: ${{ secrets.PVE_API_TOKEN_ID }}
-                  PM_API_TOKEN_SECRET: ${{ secrets.PVE_API_TOKEN_SECRET }}
-                  TF_VAR_proxmox_api_url: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/
-                  TF_VAR_proxmox_api_token: ${{ secrets.PVE_API_TOKEN_ID }}=${{ secrets.PVE_API_TOKEN_SECRET }}
+                  PROXMOX_VE_API_TOKEN: ${{ secrets.PVE_API_TOKEN_ID }}=${{ secrets.PVE_API_TOKEN_SECRET }}
                   TF_VAR_vm_deploy_ssh_public_key: ${{ steps.ssh-key.outputs.public_key }}
                   TF_VAR_vm_deploy_password: ${{ steps.ssh-key.outputs.bootstrap_password }}
               run: |
@@ -265,7 +171,7 @@ jobs:
                   # Regenerate the plan in this job instead of uploading the plan
                   # file as an artifact: this repository is public and plan files
                   # contain sensitive variable values.
-                  terraform plan -var-file="${{ steps.template.outputs.tfvars }}" -out=tfplan
+                  terraform plan -out=tfplan
                   terraform apply -auto-approve tfplan
             - name: "Save Terraform state"
               if: always()
