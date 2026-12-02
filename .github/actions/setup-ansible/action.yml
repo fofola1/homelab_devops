@@ -1,0 +1,38 @@
+name: "Setup Ansible"
+description: "Install the pinned Ansible toolchain on a pinned Python with pip caching."
+
+inputs:
+    python-version:
+        description: "Python version to install."
+        required: true
+    ansible-version:
+        description: "Ansible community package version to install."
+        required: true
+    ansible-lint-version:
+        description: "ansible-lint version to install; leave empty to skip it."
+        required: false
+        default: ""
+
+runs:
+    using: "composite"
+    steps:
+        - name: "Setup Python"
+          uses: actions/setup-python@v7
+          with:
+              python-version: ${{ inputs.python-version }}
+              cache: "pip"
+              cache-dependency-path: ".github/versions.env"
+        - name: "Install Ansible"
+          shell: bash
+          env:
+              ANSIBLE_VERSION: ${{ inputs.ansible-version }}
+              ANSIBLE_LINT_VERSION: ${{ inputs.ansible-lint-version }}
+          run: |
+              set -euo pipefail
+              test -n "${ANSIBLE_VERSION}"
+              packages=("ansible==${ANSIBLE_VERSION}")
+              if [[ -n "${ANSIBLE_LINT_VERSION}" ]]; then
+                  packages+=("ansible-lint==${ANSIBLE_LINT_VERSION}")
+              fi
+              python -m pip install --upgrade pip
+              python -m pip install "${packages[@]}"
