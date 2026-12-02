@@ -226,12 +226,20 @@ prepare_deploy_key_file() {
 
 temporary_ssh_key_directory=
 temporary_secrets_files=()
+temporary_known_hosts_file=
+temporary_candidate_file=
 cleanup_temporary_ssh_key() {
 	if [[ -n "${temporary_ssh_key_directory}" ]]; then
 		rm -rf "${temporary_ssh_key_directory}"
 	fi
 	if [[ ${#temporary_secrets_files[@]} -gt 0 ]]; then
 		rm --force "${temporary_secrets_files[@]}"
+	fi
+	if [[ -n "${temporary_known_hosts_file}" ]]; then
+		rm --force "${temporary_known_hosts_file}"
+	fi
+	if [[ -n "${temporary_candidate_file}" ]]; then
+		rm --force "${temporary_candidate_file}"
 	fi
 }
 trap cleanup_temporary_ssh_key EXIT
@@ -262,10 +270,32 @@ done
 [[ -n "${values[PROXMOX_KNOWN_HOSTS]:-}" ]] || die "Unable to discover the Proxmox SSH host keys."
 
 configured_host=$(sed -n 's/^[[:space:]]*host:[[:space:]]*"\([^"]*\)".*$/\1/p' "${infra_config_file}" | head -n 1)
-if [[ -n "${configured_host}" && "${configured_host}" != "${values[PROXMOX_HOST]}" ]]; then
+[[ -n "${configured_host}" ]] || die "Set proxmox.host in ${infra_config_file}."
+if [[ "${configured_host}" != "${values[PROXMOX_HOST]}" ]]; then
 	echo "Warning: config/infra.yaml has proxmox.host ${configured_host}, but the host reports ${values[PROXMOX_HOST]}." >&2
 	echo "Update config/infra.yaml if the address changed." >&2
 fi
+
+mkdir -p "${repository_root}/config/ssh"
+temporary_known_hosts_file=$(mktemp "${repository_root}/config/ssh/.known_hosts.XXXXXX")
+temporary_candidate_file=$(mktemp)
+while IFS= read -r host_key; do
+	read -r _ key_type key_data _ <<< "${host_key}"
+	[[ -n "${key_type:-}" && -n "${key_data:-}" ]] || continue
+	printf '%s %s %s\n' "${configured_host}" "${key_type}" "${key_data}" > "${temporary_candidate_file}"
+	key_fingerprint=$(ssh-keygen -lf "${temporary_candidate_file}" 2>/dev/null | awk '{print $2}')
+	if [[ "${key_fingerprint}" == "${PROXMOX_HOST_KEY_FINGERPRINT}" ]]; then
+		cat "${temporary_candidate_file}" >> "${temporary_known_hosts_file}"
+	fi
+done <<< "${values[PROXMOX_KNOWN_HOSTS]}"
+if [[ ! -s "${temporary_known_hosts_file}" ]]; then
+	die "No Proxmox SSH key matches pinned fingerprint ${PROXMOX_HOST_KEY_FINGERPRINT}."
+fi
+sort -u -o "${temporary_known_hosts_file}" "${temporary_known_hosts_file}"
+chmod 0644 "${temporary_known_hosts_file}"
+mv -- "${temporary_known_hosts_file}" "${repository_root}/config/ssh/known_hosts"
+temporary_known_hosts_file=
+echo "Updated config/ssh/known_hosts with the pinned Proxmox key."
 
 proxmox_deploy_key_file=$(prepare_deploy_key_file "${GITHUB_PROXMOX_DEPLOY_KEY_PATH}" "proxmox_deploy")
 cloud_storage_deploy_key_file=$(prepare_deploy_key_file "${GITHUB_CLOUD_STORAGE_DEPLOY_KEY_PATH}" "cloud_storage_deploy")
@@ -301,7 +331,6 @@ temporary_secrets_files=("${plaintext_secrets_file}" "${encrypted_secrets_file}"
 	yaml_value proxmox_api_token_secret "${PVE_API_TOKEN_SECRET}"
 	yaml_value proxmox_deploy_ssh_key "$(cat "${proxmox_deploy_key_file}")"
 	yaml_value proxmox_deploy_ssh_public_key "${proxmox_deploy_public_key}"
-	yaml_value proxmox_known_hosts "${values[PROXMOX_KNOWN_HOSTS]}"
 	yaml_value proxmox_host_key_fingerprint "${PROXMOX_HOST_KEY_FINGERPRINT}"
 	yaml_value cloud_storage_deploy_ssh_key "$(cat "${cloud_storage_deploy_key_file}")"
 	yaml_value cloud_storage_deploy_ssh_public_key "${cloud_storage_deploy_public_key}"
@@ -314,8 +343,8 @@ temporary_secrets_files=("${plaintext_secrets_file}" "${encrypted_secrets_file}"
 	yaml_value adguard_admin_password "${ADGUARD_ADMIN_PASSWORD}"
 } > "${plaintext_secrets_file}"
 
-if ! sops --encrypt --input-type yaml --output-type yaml --age "${configured_recipient}" \
-	"${plaintext_secrets_file}" > "${encrypted_secrets_file}"; then
+if ! sops --config /dev/null --encrypt --input-type yaml --output-type yaml \
+	--age "${configured_recipient}" "${plaintext_secrets_file}" > "${encrypted_secrets_file}"; then
 	die "SOPS encryption failed; the existing ${secrets_file} was left unchanged."
 fi
 if ! grep -q '^sops:' "${encrypted_secrets_file}"; then

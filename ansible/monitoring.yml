@@ -87,28 +87,12 @@
           GF_SECURITY_ADMIN_USER={{ access.admin_user }}
           GF_SECURITY_ADMIN_PASSWORD={{ monitoring_grafana_admin_password | default('admin') }}
 
-    - name: Pull monitoring images
-      ansible.builtin.command: docker compose pull
-      args:
-        chdir: "{{ monitoring.deploy.path }}"
-      changed_when: true
-
-    - name: Start the monitoring stack
-      ansible.builtin.command: docker compose up -d --remove-orphans
-      args:
-        chdir: "{{ monitoring.deploy.path }}"
-      changed_when: true
-
-    - name: Show monitoring stack status
-      ansible.builtin.command: docker compose ps
-      args:
-        chdir: "{{ monitoring.deploy.path }}"
-      changed_when: false
-      register: monitoring_ps
-
-    - name: Print monitoring stack status
-      ansible.builtin.debug:
-        var: monitoring_ps.stdout_lines
+    - name: Deploy the monitoring compose stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ monitoring.deploy.path }}"
+        state: present
+        pull: always
+        remove_orphans: true
 
     - name: Verify Docker installation
       ansible.builtin.command: docker version

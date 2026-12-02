@@ -99,7 +99,7 @@ jobs:
                   test -d .github/workflows
                   # These legacy scripts are removed by the CD bash refactor; drop
                   # the ignores once deploy.yml no longer carries them.
-                  actionlint -ignore 'SC2129:.*' -ignore 'SC2016:.*' -ignore 'SC2029:.*'
+                  actionlint
 
     lint-ansible:
         name: "Ansible Lint"
@@ -115,9 +115,11 @@ jobs:
                   test -n "${PYTHON_VERSION}"
                   test -n "${ANSIBLE_VERSION}"
                   test -n "${ANSIBLE_LINT_VERSION}"
-                  echo "python_version=${PYTHON_VERSION}" >> "$GITHUB_OUTPUT"
-                  echo "ansible_version=${ANSIBLE_VERSION}" >> "$GITHUB_OUTPUT"
-                  echo "ansible_lint_version=${ANSIBLE_LINT_VERSION}" >> "$GITHUB_OUTPUT"
+                  {
+                      echo "python_version=${PYTHON_VERSION}"
+                      echo "ansible_version=${ANSIBLE_VERSION}"
+                      echo "ansible_lint_version=${ANSIBLE_LINT_VERSION}"
+                  } >> "$GITHUB_OUTPUT"
             - name: "Setup Ansible"
               uses: ./.github/actions/setup-ansible
               with:
