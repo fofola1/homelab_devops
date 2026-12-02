@@ -1,0 +1,43 @@
+name: "Connect to Proxmox"
+description: "Join the Tailscale network, pin the committed Proxmox host key, and verify SSH access."
+
+inputs:
+    tailscale-client-id:
+        description: "Tailscale OAuth client ID."
+        required: true
+    tailscale-client-secret:
+        description: "Tailscale OAuth client secret."
+        required: true
+    host:
+        description: "Proxmox host address from config/infra.yaml."
+        required: true
+    deploy-user:
+        description: "Proxmox automation user from config/infra.yaml."
+        required: true
+
+runs:
+    using: "composite"
+    steps:
+        - name: "Connect to Tailscale"
+          uses: tailscale/github-action@v4.4.0
+          with:
+              oauth-client-id: ${{ inputs.tailscale-client-id }}
+              oauth-secret: ${{ inputs.tailscale-client-secret }}
+              tags: tag:proxmox-ci
+        - name: "Install the pinned Proxmox host key"
+          shell: bash
+          env:
+              PROXMOX_HOST: ${{ inputs.host }}
+          run: |
+              set -euo pipefail
+              mkdir -p "${HOME}/.ssh"
+              bash scripts/proxmox-known-hosts.sh "${PROXMOX_HOST}" "${HOME}/.ssh/known_hosts"
+        - name: "Verify the Proxmox SSH connection"
+          shell: bash
+          env:
+              PROXMOX_HOST: ${{ inputs.host }}
+              PROXMOX_DEPLOY_USER: ${{ inputs.deploy-user }}
+          run: |
+              set -euo pipefail
+              ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes \
+                  "${PROXMOX_DEPLOY_USER}@${PROXMOX_HOST}" true

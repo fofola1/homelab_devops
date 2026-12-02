@@ -111,7 +111,7 @@ clients.
 
 `dns.acme_email` in `config/infra.yaml` (default `admin@rehacek.dev`) receives
 expiry notices. Let's Encrypt certificate issuance does not require a DNS record
-at that address. Change it and re-run the Docker stage.
+at that address. Change it and re-run the Ansible deploy job.
 
 ### 5. Access model
 

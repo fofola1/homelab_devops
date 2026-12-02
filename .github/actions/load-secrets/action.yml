@@ -13,6 +13,12 @@ outputs:
     tailscale_client_secret:
         description: "Tailscale OAuth client secret."
         value: ${{ steps.export.outputs.tailscale_client_secret }}
+    proxmox_host:
+        description: "Proxmox host address from config/infra.yaml."
+        value: ${{ steps.export.outputs.proxmox_host }}
+    proxmox_deploy_user:
+        description: "Proxmox deploy user from config/infra.yaml."
+        value: ${{ steps.export.outputs.proxmox_deploy_user }}
 
 runs:
     using: "composite"
@@ -94,9 +100,8 @@ runs:
               umask 077
               read_secret proxmox_deploy_ssh_key > "${RUNNER_TEMP}/proxmox_deploy_key"
               read_secret cloud_storage_deploy_ssh_key > "${RUNNER_TEMP}/cloud_storage_deploy_key"
-              read_secret proxmox_known_hosts > "${RUNNER_TEMP}/known_hosts"
               chmod 600 "${RUNNER_TEMP}/proxmox_deploy_key" \
-                  "${RUNNER_TEMP}/cloud_storage_deploy_key" "${RUNNER_TEMP}/known_hosts"
+                  "${RUNNER_TEMP}/cloud_storage_deploy_key"
 
               export_env AWS_ACCESS_KEY_ID "$(read_secret terraform_s3_access_key_id)"
               export_env AWS_SECRET_ACCESS_KEY "$(read_secret terraform_s3_secret_access_key)"
@@ -106,12 +111,14 @@ runs:
               export_env ADGUARD_ADMIN_PASSWORD "$(read_secret adguard_admin_password)"
               export_plain PROXMOX_HOST_KEY_FINGERPRINT "$(read_secret proxmox_host_key_fingerprint)"
               export_plain PROXMOX_HOST "$(yq -r '.proxmox.host' config/infra.yaml)"
-              export_plain PROXMOX_KNOWN_HOSTS_FILE "${RUNNER_TEMP}/known_hosts"
+              export_plain PROXMOX_DEPLOY_USER "$(yq -r '.access.deploy_user' config/infra.yaml)"
               export_plain PROXMOX_DEPLOY_SSH_KEY_FILE "${RUNNER_TEMP}/proxmox_deploy_key"
               export_plain CLOUD_STORAGE_DEPLOY_SSH_KEY_FILE "${RUNNER_TEMP}/cloud_storage_deploy_key"
 
               export_output tailscale_client_id "$(read_secret tailscale_oauth_client_id)"
               export_output tailscale_client_secret "$(read_secret tailscale_oauth_secret)"
+              export_output proxmox_host "$(yq -r '.proxmox.host' config/infra.yaml)"
+              export_output proxmox_deploy_user "$(yq -r '.access.deploy_user' config/infra.yaml)"
 
               eval "$(ssh-agent -s)" >/dev/null
               ssh-add "${RUNNER_TEMP}/proxmox_deploy_key" "${RUNNER_TEMP}/cloud_storage_deploy_key" >/dev/null

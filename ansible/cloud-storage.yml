@@ -12,8 +12,9 @@
     secrets: "{{ lookup('community.sops.sops', playbook_dir ~ '/../config/secrets.enc.yaml') | from_yaml }}"
 
   pre_tasks:
-    - name: Wait for cloud-init to finish
-      ansible.builtin.command: cloud-init status --wait
+    - name: Wait up to five minutes for cloud-init
+      ansible.builtin.command:
+        cmd: timeout 300 cloud-init status --wait
       changed_when: false
       failed_when: false
 
@@ -49,6 +50,7 @@
         name: root
         password: "{{ secrets.vm_root_password_hash }}"
       when: secrets.vm_root_password_hash | length > 0
+      no_log: true
 
     - name: Inspect the VM network configuration
       ansible.builtin.command:
@@ -276,6 +278,23 @@
     - name: Verify Docker Compose installation
       ansible.builtin.command: docker compose version
       changed_when: false
+
+    - name: Copy the Cloud Storage compose stack
+      ansible.builtin.copy:
+        src: ../docker/cloud-storage/
+        dest: "{{ cloud_storage.deploy.path }}/"
+        owner: "{{ access.deploy_user }}"
+        group: "{{ access.deploy_user }}"
+        mode: preserve
+
+    - name: Deploy the Cloud Storage compose stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ cloud_storage.deploy.path }}"
+        state: present
+        pull: always
+        remove_orphans: true
+        wait: true
+        wait_timeout: 300
 
   handlers:
     - name: Reload sshd

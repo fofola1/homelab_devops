@@ -1,63 +1,43 @@
 #!/usr/bin/env bash
-# Build a known_hosts file for the Proxmox host and any extra hosts.
+# Install the committed Proxmox known_hosts entry and verify its pinned key.
 #
-# The known_hosts content from SOPS (PROXMOX_KNOWN_HOSTS_FILE) is used as the
-# base trust store. Fresh keys obtained with ssh-keyscan are appended as well,
-# so a rotated Proxmox host key does not block every deployment. This is
-# equivalent to accepting a new host key on first use for the affected host.
+# The host key itself is public and committed in config/ssh/known_hosts. Its
+# SHA256 fingerprint is encrypted in config/secrets.enc.yaml and injected by
+# the SOPS loader so a stale or edited entry fails closed.
 #
-# Set PROXMOX_HOST_KEY_FINGERPRINT to pin a fingerprint (for example the output
-# of "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") and fail when the
-# discovered keys do not match it.
-#
-# Usage: proxmox-known-hosts.sh <hostname> <output-file> [extra-host ...]
+# Usage: proxmox-known-hosts.sh <hostname> <output-file>
 set -euo pipefail
 
-if [[ $# -lt 2 ]]; then
-	echo "Usage: $0 <hostname> <output-file> [extra-host ...]" >&2
+if [[ $# -ne 2 ]]; then
+	echo "Usage: $0 <hostname> <output-file>" >&2
 	exit 2
 fi
 
 hostname=$1
 output_file=$2
-shift 2
-extra_hosts=("$@")
+repository_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+known_hosts_source=${repository_root}/config/ssh/known_hosts
+fingerprint=${PROXMOX_HOST_KEY_FINGERPRINT:-}
 
-mkdir -p "$(dirname "${output_file}")"
-: > "${output_file}"
+[[ -s "${known_hosts_source}" ]] || {
+	echo "Committed known_hosts file is missing or empty: ${known_hosts_source}" >&2
+	exit 1
+}
+[[ -n "${fingerprint}" ]] || {
+	echo "PROXMOX_HOST_KEY_FINGERPRINT is not set by the SOPS loader." >&2
+	exit 1
+}
 
-if [[ -n "${PROXMOX_KNOWN_HOSTS_FILE:-}" ]]; then
-	[[ -f "${PROXMOX_KNOWN_HOSTS_FILE}" ]] || {
-		echo "PROXMOX_KNOWN_HOSTS_FILE does not exist: ${PROXMOX_KNOWN_HOSTS_FILE}" >&2
-		exit 1
-	}
-	cat "${PROXMOX_KNOWN_HOSTS_FILE}" >> "${output_file}"
+if ! awk -v hostname="${hostname}" '$1 == hostname {found = 1} END {exit !found}' "${known_hosts_source}"; then
+	echo "No committed host key is pinned for ${hostname}." >&2
+	exit 1
 fi
-
-hosts=("${hostname}")
-if [[ ${#extra_hosts[@]} -gt 0 ]]; then
-	hosts+=("${extra_hosts[@]}")
-fi
-
-for host in "${hosts[@]}"; do
-	if ! ssh-keyscan -T 10 -H "${host}" >> "${output_file}" 2>/dev/null; then
-		echo "Warning: ssh-keyscan could not retrieve host keys for ${host}." >&2
-	fi
-done
-
-if [[ ! -s "${output_file}" ]]; then
-	echo "Unable to discover SSH host keys for ${hostname}." >&2
+if ! ssh-keygen -lf "${known_hosts_source}" | awk '{print $2}' | grep -qxF "${fingerprint}"; then
+	echo "Committed host keys do not match the pinned fingerprint ${fingerprint}." >&2
+	ssh-keygen -lf "${known_hosts_source}" >&2
 	exit 1
 fi
 
-if [[ -n "${PROXMOX_HOST_KEY_FINGERPRINT:-}" ]]; then
-	if ! ssh-keygen -lf "${output_file}" | awk '{ print $2 }' | grep -qxF "${PROXMOX_HOST_KEY_FINGERPRINT}"; then
-		echo "The discovered host keys do not include the pinned fingerprint ${PROXMOX_HOST_KEY_FINGERPRINT}." >&2
-		echo "Discovered fingerprints:" >&2
-		ssh-keygen -lf "${output_file}" >&2
-		exit 1
-	fi
-fi
-
-echo "SSH host keys for ${hostname}:"
-ssh-keygen -lf "${output_file}" | awk '{ printf "  %s %s\n", $2, $4 }'
+mkdir -p "$(dirname -- "${output_file}")"
+install -m 0600 "${known_hosts_source}" "${output_file}"
+echo "Installed the pinned Proxmox host key for ${hostname}."

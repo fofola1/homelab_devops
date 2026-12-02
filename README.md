@@ -20,7 +20,7 @@ Terraform provisions a cloud image template and a cloud storage VM on Proxmox, A
 - **CI - Validate** runs on pushes and pull requests to `main` and `dev` and checks Terraform formatting/validation, `config/infra.yaml` against `config/infra.schema.json`, GitHub workflow syntax with actionlint, Ansible lint, compose file validity, the repository layout, and shell scripts with shellcheck.
 - **CD - Deploy to Proxmox** runs on pushes to `main` or manually with `workflow_dispatch`. The `force_deploy` input deploys every stage even when change detection finds nothing. The default development branch is `dev`, so day-to-day deployments are started manually from it.
 
-The CD pipeline detects changes and then runs four deployment stages: Terraform plan, Terraform apply, Ansible, and the compose deployment. Each deployment stage joins the Tailscale network with the tagged runner identity. The Proxmox node is used as an SSH jump host for the Cloud Storage VM, so the VM never needs to be reachable from the public internet.
+The CD pipeline detects changes, then runs Terraform plan/apply and one Ansible-driven deployment job. The deploy job configures the VMs and uses Ansible's Docker Compose module to deploy all compose stacks; changing Ansible or Docker files triggers the same job. Terraform and deployment jobs join Tailscale with the tagged runner identity, and the deploy job verifies the committed Proxmox SSH host key before using the node as a jump host. The VMs never need to be reachable from the public internet.
 
 ## Access model
 
@@ -115,13 +115,14 @@ Every credential lives in [`config/secrets.enc.yaml`](config/secrets.enc.yaml), 
 | Location | Contents |
 | --- | --- |
 | `config/infra.yaml` | Non-secret infrastructure values (node, addresses, VM sizes, access users), validated against `config/infra.schema.json`. |
-| `config/secrets.enc.yaml` | Proxmox API token, deployment SSH keys, host keys, root password hash, Tailscale OAuth client, R2 access keys, Cloudflare token, AdGuard password. |
+| `config/ssh/known_hosts` | Committed public Proxmox host key, pinned by its encrypted fingerprint. |
+| `config/secrets.enc.yaml` | Proxmox API token, deployment SSH keys, pinned host-key fingerprint, root password hash, Tailscale OAuth client, R2 access keys, Cloudflare token, AdGuard password. |
 | `.sops.yaml` | The age public recipient. Committed. |
 | `SOPS_AGE_KEY` (GitHub secret) | The age private key. Never committed. |
 
-`./prepare-proxmox.sh` creates the age key at `~/.config/sops/age/keys.txt` when it is missing, and `scripts/report-proxmox-state.sh` writes `config/secrets.enc.yaml` from `report-proxmox-state.conf` and offers to upload `SOPS_AGE_KEY` as the repository secret. For the one-time rollout, `.github/workflows/migrate-secrets.yml` copies the existing GitHub secrets into the encrypted file and commits it to the SOPS pull request. Keep the legacy secrets until the encrypted file reaches `main` and a deployment succeeds, then remove them. Back the age key file up: losing it means re-encrypting every SOPS file.
+`./prepare-proxmox.sh` creates the age key at `~/.config/sops/age/keys.txt` when it is missing, and `scripts/report-proxmox-state.sh` writes `config/secrets.enc.yaml` from `report-proxmox-state.conf` and offers to upload `SOPS_AGE_KEY` as the repository secret. The one-time migration workflow has run and committed the encrypted file; it is removed after that migration. Keep the legacy GitHub secrets until the encrypted file reaches `main` and a deployment succeeds, then remove them. Back the age key file up: losing it means re-encrypting every SOPS file.
 
-The `terraform-plan`, `terraform-apply`, `ansible` and `docker` jobs all start with the `.github/actions/load-secrets` composite action, which decrypts the file, masks the values, exports them as environment variables, writes the SSH keys to the runner and starts `ssh-agent`. Terraform also reads the same file with the `carlpett/sops` provider, and the Ansible playbooks read it with the `community.sops.sops` lookup, so the values are never copied into workflow YAML.
+The `terraform-plan`, `terraform-apply`, and unified `deploy` jobs start with the `.github/actions/load-secrets` composite action, which decrypts the file, masks the values, exports them as environment variables, writes the SSH keys to the runner and starts `ssh-agent`. Terraform also reads the same file with the `carlpett/sops` provider, and the Ansible playbooks read it with the `community.sops.sops` lookup, so the values are never copied into workflow YAML.
 
 To edit a secret:
 
@@ -212,7 +213,7 @@ shellcheck scripts/*.sh prepare-proxmox.sh prepare-proxmox-remote.sh
 
 ## Troubleshooting
 
-- **Host key verification failed:** the workflow seeds `known_hosts` from the encrypted `proxmox_known_hosts` value and verifies the configured fingerprint. Rerun `./prepare-proxmox.sh` after a legitimate host-key rotation.
+- **Host key verification failed:** the workflow verifies the committed `config/ssh/known_hosts` entry against the encrypted fingerprint. Rerun `./prepare-proxmox.sh` after a legitimate host-key rotation, then commit the updated public host key.
 - **Cannot SSH to the Proxmox host:** use the administrator account and the committed keys. Root SSH is intentionally disabled; use the console/noVNC with the root password for break-glass access.
 - **Cannot SSH to the Cloud Storage VM:** use the administrator account or the deployment key from `CLOUD_STORAGE_DEPLOY_SSH_KEY`. The deployment user is `access.deploy_user`; `alpine` is only the temporary bootstrap account and is locked once Ansible runs. If bootstrap fails, check that `cloud_storage.bootstrap_user` matches the image user and that `apk add sudo` can reach the repositories.
 - **Cloud-init reports `status: error`:** the CD pipeline waits for cloud-init but reports its status instead of failing; Ansible fixes DNS and packages itself and prints the detailed status. Check that output and verify `cloud_storage.network.gateway` in `config/infra.yaml` if packages still fail.

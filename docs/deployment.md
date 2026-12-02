@@ -1,11 +1,6 @@
 # Deployment
 
-The deployment pipeline is defined in `.github/workflows/deploy.yml` and has four stages:
-
-1. **Terraform Plan** validates the Terraform configuration against the current state.
-2. **Terraform Apply** restores the state, applies the plan and saves the state.
-3. **Run Ansible (Cloud Storage)** installs Docker Engine on the new VM, creates the administrator account, loads the virtiofs kernel module, and prepares the shared storage mounts and the deployment directory.
-4. **Deploy Cloud Storage Workloads** copies `docker/cloud-storage/` to the VM and runs `docker compose up`.
+The deployment pipeline is defined in `.github/workflows/deploy.yml`: Terraform plan and apply are followed by one Ansible-driven deploy job. The deploy job configures the VMs, prepares storage and access, copies each Compose stack, then reconciles it with `community.docker.docker_compose_v2`. Docker-only changes run through the same job.
 
 Terraform reads `config/infra.yaml` and the template profile selected by `cloud_storage.template` from `terraform/templates/<name>.yaml` with `yamldecode()`. The workflow does not parse either file; it only runs `terraform plan` and `terraform apply`. The image URL, file name, checksum, and checksum algorithm live only in the profile file, and `proxmox_virtual_environment_download_file` downloads and verifies the image on the Proxmox node.
 
@@ -64,15 +59,9 @@ The test initializes the backend the same way the pipeline does and lists the st
 
 ## SSH host keys
 
-`scripts/proxmox-known-hosts.sh` seeds `known_hosts` with the encrypted `proxmox_known_hosts` value and appends freshly scanned keys. A rotated Proxmox host key therefore does not block a deployment.
+`config/ssh/known_hosts` contains the committed public Proxmox host key. `scripts/proxmox-known-hosts.sh` installs that entry and fails closed unless its fingerprint matches `proxmox_host_key_fingerprint` in `config/secrets.enc.yaml`. Guest host keys are discovered through this authenticated jump host with a five-minute timeout.
 
-The `proxmox_host_key_fingerprint` value in `config/secrets.enc.yaml` pins the host key fingerprint to the output of:
-
-```bash
-ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
-```
-
-The deployment then fails when none of the discovered keys match the pinned fingerprint.
+`./prepare-proxmox.sh` discovers the fingerprint during setup and stores it in the encrypted SOPS file. After a legitimate key rotation, rerun setup and commit both the updated `config/ssh/known_hosts` file and encrypted fingerprint; deployments fail closed if they do not match.
 
 ## SSH access
 
@@ -89,7 +78,7 @@ The cloud storage VM gets a static address, so cloud-init does not learn DNS fro
 ## Recovering from a failed apply
 
 - **ZFS pool creation failed:** check that `proxmox.zfs.drives` in `config/infra.yaml` lists whole disk devices and that the host was reachable during setup. The pool is created by `./prepare-proxmox.sh`; rerun it before deploying.
-- **Host key verification failed:** verify `proxmox_known_hosts` and `proxmox_host_key_fingerprint` in `config/secrets.enc.yaml`; update them with SOPS after a legitimate host-key rotation. The Proxmox address comes from `config/infra.yaml`.
+- **Host key verification failed:** verify the committed `config/ssh/known_hosts` entry and `proxmox_host_key_fingerprint` in `config/secrets.enc.yaml`. After a legitimate host-key rotation, rerun `./prepare-proxmox.sh` and commit the updated public key. The Proxmox address comes from `config/infra.yaml`.
 - **`Failed to update the package cache`:** check the network diagnostics that the Ansible job prints before the package tasks. If the VM cannot reach its gateway, fix the gateway from `cloud_storage.network.gateway` in `config/infra.yaml`; if the configured resolver does not answer, the playbook falls back to `1.1.1.1`.
 - **Permission check failed (`/sdn/zones/localnetwork/vmbr0`, `SDN.Use`):** the SDN ACL is created during setup. Re-run `./prepare-proxmox.sh` from a machine that can reach the host.
 - **Locked out of SSH:** root SSH is disabled by design. Use the Proxmox console/noVNC with the root password, or log in as `access.admin_user` with the committed keys. To restore access, reinstall a key for the administrator account from the console.
@@ -99,7 +88,7 @@ The cloud storage VM gets a static address, so cloud-init does not learn DNS fro
 
 An unprivileged Debian LXC container named `monitoring` runs Grafana, Prometheus, and Uptime Kuma in Docker. Settings live in the `monitoring` block of `config/infra.yaml`: `id`, `name`, `datastore`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`, `deploy.path`. It uses the cloud storage VM's subnet, gateway, CIDR, network bridge, and cloud image datastore. Docker inside unprivileged LXC needs `nesting`, which Terraform enables; `keyctl`/`fuse` would help but Proxmox restricts those feature flags to `root@pam`. Compose v2 is installed as a CLI plugin.
 
-The CD Ansible stage installs Docker Engine and the Compose plugin, copies `docker/monitoring/` to `monitoring.deploy.path`, writes `.env` (`CLOUD_STORAGE_IP`, `GF_SECURITY_ADMIN_USER`, `GF_SECURITY_ADMIN_PASSWORD`), pulls images, and runs `docker compose up -d`. Reachable over SSH as `root` through the Proxmox jump host with the `CLOUD_STORAGE_DEPLOY_SSH_KEY` key. Ports: Grafana `3000`, Prometheus `9090`, Uptime Kuma `3001`.
+The unified Ansible deploy job installs Docker Engine and the Compose plugin, copies `docker/monitoring/` to `monitoring.deploy.path`, writes `.env` (`CLOUD_STORAGE_IP`, `GF_SECURITY_ADMIN_USER`, `GF_SECURITY_ADMIN_PASSWORD`), and reconciles the stack with `community.docker.docker_compose_v2`. Reachable over SSH as `root` through the Proxmox jump host with the VM deploy key injected by Terraform. Ports: Grafana `3000`, Prometheus `9090`, Uptime Kuma `3001`.
 
 Out of the box, no browser setup is needed:
 
@@ -109,7 +98,7 @@ Out of the box, no browser setup is needed:
 
 ## DNS VM
 
-A standalone Alpine VM named `dns` runs AdGuard Home and Traefik for split-horizon DNS and local TLS. Settings live in the `dns` block of `config/infra.yaml`: `id`, `name`, `datastore`, `bootstrap_user`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`, `deploy.path`, `data_path`, `domain`, `acme_email`. It uses the cloud storage VM's subnet, gateway, CIDR, datastores, and bridge, is cloned from the same Alpine template as `cloud_storage`, and uses `1.1.1.1`/`9.9.9.9` as its own resolvers. The CD Ansible stage installs Docker Engine and Compose, hardens SSH, renders the AdGuard config to `dns.data_path`, and runs `ansible/dns.yml`; the Docker stage rsyncs `docker/dns/` to `dns.deploy.path`, writes `.env`, and runs `docker compose up -d`. Reachable through the same Proxmox SSH jump host with the `CLOUD_STORAGE_DEPLOY_SSH_KEY`. Ports: `53` (tcp/udp), `80`, `443`, `3000`.
+A standalone Alpine VM named `dns` runs AdGuard Home and Traefik for split-horizon DNS and local TLS. Settings live in the `dns` block of `config/infra.yaml`: `id`, `name`, `datastore`, `bootstrap_user`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`, `deploy.path`, `data_path`, `domain`, `acme_email`. It uses the cloud storage VM's subnet, gateway, CIDR, datastores, and bridge, is cloned from the same Alpine template as `cloud_storage`, and uses `1.1.1.1`/`9.9.9.9` as its own resolvers. The unified Ansible deploy job installs Docker Engine and Compose, hardens SSH, renders the AdGuard config to `dns.data_path`, writes a mode-0600 `.env`, and deploys `docker/dns/` with `community.docker.docker_compose_v2`. Reachable through the same Proxmox SSH jump host with the Cloud Storage deploy key. Ports: `53` (tcp/udp), `80`, `443`, `3000`.
 
 Traefik uses the decrypted `cf_dns_api_token` value (Cloudflare DNS-01 for a wildcard `*.home.rehacek.dev` certificate); AdGuard uses `adguard_admin_password`. See [`docs/dns.md`](docs/dns.md). Inventory group: `dns_hosts`.
 
