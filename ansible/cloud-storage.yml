@@ -7,6 +7,10 @@
   vars_files:
     - ../config/infra.yaml
 
+  vars:
+    # Decrypted on the controller only; never written to the repository.
+    secrets: "{{ lookup('community.sops.sops', playbook_dir ~ '/../config/secrets.enc.yaml') | from_yaml }}"
+
   pre_tasks:
     - name: Wait for cloud-init to finish
       ansible.builtin.command: cloud-init status --wait
@@ -43,8 +47,8 @@
     - name: Set the root console password
       ansible.builtin.user:
         name: root
-        password: "{{ lookup('env', 'VM_ROOT_PASSWORD_HASH') }}"
-      when: lookup('env', 'VM_ROOT_PASSWORD_HASH') | length > 0
+        password: "{{ secrets.vm_root_password_hash }}"
+      when: secrets.vm_root_password_hash | length > 0
 
     - name: Inspect the VM network configuration
       ansible.builtin.command:

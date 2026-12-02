@@ -1,0 +1,7 @@
+# SOPS configuration. The age recipient below is the only copy of the public
+# key in the repository; config/infra.schema.json does not cover this file.
+creation_rules:
+    - path_regex: ^config/secrets\.enc\.yaml$
+      key_groups:
+          - age:
+                - age100z6lkftdtqalm9ewslftygshennv96gpeq4f75kyu66stvf63ysuaxju3

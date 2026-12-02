@@ -34,9 +34,9 @@ cp report-proxmox-state.conf.example report-proxmox-state.conf
 
 Before running it, put at least one administrator public key in `config/ssh/admin/` and fill in `config/infra.yaml` (`access.admin_user`, `access.deploy_user`, and the Cloud Storage VM settings).
 
-The script asks you to review `config/infra.yaml` and `report-proxmox-state.conf` before it reads them. It then creates the administrator and deployment users, installs the administrator keys and the host deployment key, creates the API token, creates the ZFS pool, and uploads the repository variables and secrets with the `gh` CLI. It reads the VM root password from `VM_ROOT_PASSWORD` in `report-proxmox-state.conf` (or prompts once if unset), hashes it, and uploads the hash as `VM_ROOT_PASSWORD_HASH` for VM console access. It verifies the deployment login and then disables root SSH and password authentication. The SSH connection is reused for the rest of the run. `report-proxmox-state.conf` is gitignored because it can contain the Tailscale OAuth secret; never commit it.
+The script asks you to review `config/infra.yaml` and `report-proxmox-state.conf` before it reads them. It then creates the administrator and deployment users, installs the administrator keys and host deployment key, creates the API token and ZFS pool, and writes credentials to `config/secrets.enc.yaml` encrypted with SOPS and age. It reads the VM root password from `VM_ROOT_PASSWORD` in `report-proxmox-state.conf` (or prompts once if unset), hashes it, and stores the hash in the encrypted file for VM console access. It offers to upload the age private key as the GitHub secret `SOPS_AGE_KEY`; back up the local key file before doing so. The setup verifies the deployment login and then disables root SSH and password authentication. The SSH connection is reused for the rest of the run. `report-proxmox-state.conf` is gitignored because it contains credentials; never commit it.
 
-The two deployment keys are independent: `PROXMOX_DEPLOY_SSH_KEY` is authorized for `access.deploy_user` on the host, and `CLOUD_STORAGE_DEPLOY_SSH_KEY` is injected into the VM by Terraform. Rotating one never affects the other. Terraform injects the VM key into `cloud_storage.bootstrap_user` (the image's default user, which has passwordless `doas`); the CD pipeline uses that account to create `access.deploy_user`, install `sudo`, and authorize the key before Ansible takes over. The bootstrap step is skipped once the deployment user is reachable. Terraform also derives a bootstrap password from the VM key so cloud-init-created accounts are not locked by PAM-backed sshd; Ansible disables password auth once it takes over.
+The two deployment keys are independent: `proxmox_deploy_ssh_key` is authorized for `access.deploy_user` on the host, and `cloud_storage_deploy_ssh_key` is injected into the VM by Terraform. Rotate them by editing the encrypted values with `sops config/secrets.enc.yaml`. Terraform injects the VM key into `cloud_storage.bootstrap_user` (the image's default user, which has passwordless `doas`); the CD pipeline uses that account to create `access.deploy_user`, install `sudo`, and authorize the key before Ansible takes over. The bootstrap step is skipped once the deployment user is reachable. Terraform also derives a bootstrap password from the VM key so cloud-init-created accounts are not locked by PAM-backed sshd; Ansible disables password auth once it takes over.
 
 ## Terraform state
 
@@ -44,13 +44,13 @@ State is stored in the S3 backend configured in `terraform/main.tf`, which point
 
 The bucket, state key, and endpoint are committed in `terraform/backend.hcl`; only the R2 access key pair is stored in GitHub secrets. The state is never mirrored to a git branch, because this repository is public.
 
-The state contains only infrastructure attributes (VM configuration and the cloud-init public key), plus a masked placeholder for the bootstrap password derived from the VM deployment key. It does not contain the Proxmox API token, the password itself, or any S3 credential.
+The Terraform SOPS data source marks decrypted values sensitive in CLI output, but those values are still stored in state. The R2 bucket therefore contains all credentials from `config/secrets.enc.yaml`; restrict bucket access to the deployment identity and administrators, and never mirror the state into this public Git repository.
 
-Terraform plans contain sensitive variable values, so the plan job encrypts `tfplan` with age (SOPS binary mode) to the recipient in `config/age.recipient` and uploads only `tfplan.enc`. The apply job decrypts it with the `SOPS_AGE_KEY` secret and applies that exact plan; it never re-plans, and the plaintext plan exists only inside a runner.
+Terraform plans contain sensitive variable values, so the plan job encrypts `tfplan` with age (SOPS binary mode) to the age recipient in `.sops.yaml` and uploads only `tfplan.enc`. The apply job decrypts it with the `SOPS_AGE_KEY` secret and applies that exact plan; it never re-plans, and the plaintext plan exists only inside a runner.
 
 ### S3 state backend setup
 
-The backend settings live in `terraform/backend.hcl`: bucket, state key, the Cloudflare R2 endpoint, and the S3 compatibility flags. None of them are credentials, so they are committed. Only the access key pair is secret: `TF_STATE_S3_KEY_ID` and `TF_STATE_S3_KEY_SECRET` are uploaded as GitHub secrets by `report-proxmox-state.sh` and exported as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` by the Terraform jobs.
+The backend settings live in `terraform/backend.hcl`: bucket, state key, the Cloudflare R2 endpoint, and the S3 compatibility flags. None of them are credentials, so they are committed. Only the access key pair is secret: `terraform_s3_access_key_id` and `terraform_s3_secret_access_key` are stored in `config/secrets.enc.yaml`; the secret-loading action exports them as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` for Terraform.
 
 Verify the backend locally before relying on it:
 
@@ -64,9 +64,9 @@ The test initializes the backend the same way the pipeline does and lists the st
 
 ## SSH host keys
 
-`scripts/proxmox-known-hosts.sh` seeds `known_hosts` with the `PROXMOX_KNOWN_HOSTS` secret and appends freshly scanned keys. A rotated Proxmox host key therefore does not block a deployment.
+`scripts/proxmox-known-hosts.sh` seeds `known_hosts` with the encrypted `proxmox_known_hosts` value and appends freshly scanned keys. A rotated Proxmox host key therefore does not block a deployment.
 
-To enforce a specific key, set the repository variable `PROXMOX_HOST_KEY_FINGERPRINT` to the output of:
+The `proxmox_host_key_fingerprint` value in `config/secrets.enc.yaml` pins the host key fingerprint to the output of:
 
 ```bash
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
@@ -80,7 +80,7 @@ Root SSH is disabled on the Proxmox host and on the VM. Use `access.admin_user` 
 
 The host deployment account has no sudo; the privileged host work (ZFS pool, SDN ACL) runs during setup. The VM deployment account has passwordless sudo and the Docker group, which Ansible uses for provisioning.
 
-After the migration, delete the obsolete `PROXMOX_SSH_KEY` repository secret; the workflow now uses `PROXMOX_DEPLOY_SSH_KEY` and `CLOUD_STORAGE_DEPLOY_SSH_KEY`.
+During the SOPS rollout, keep the old GitHub secrets until the encrypted file reaches `main` and a deployment succeeds. Then remove all legacy secrets and variables except `SOPS_AGE_KEY`; rotate any credential that has been exposed outside the encrypted file.
 
 ## VM networking
 
@@ -89,7 +89,7 @@ The cloud storage VM gets a static address, so cloud-init does not learn DNS fro
 ## Recovering from a failed apply
 
 - **ZFS pool creation failed:** check that `proxmox.zfs.drives` in `config/infra.yaml` lists whole disk devices and that the host was reachable during setup. The pool is created by `./prepare-proxmox.sh`; rerun it before deploying.
-- **Host key verification failed:** the workflow refreshes the host key automatically. If it still fails, verify that the `PROXMOX_KNOWN_HOSTS` secret belongs to the current host and that `TS_PROXMOX_HOSTNAME` resolves over Tailscale.
+- **Host key verification failed:** verify `proxmox_known_hosts` and `proxmox_host_key_fingerprint` in `config/secrets.enc.yaml`; update them with SOPS after a legitimate host-key rotation. The Proxmox address comes from `config/infra.yaml`.
 - **`Failed to update the package cache`:** check the network diagnostics that the Ansible job prints before the package tasks. If the VM cannot reach its gateway, fix the gateway from `cloud_storage.network.gateway` in `config/infra.yaml`; if the configured resolver does not answer, the playbook falls back to `1.1.1.1`.
 - **Permission check failed (`/sdn/zones/localnetwork/vmbr0`, `SDN.Use`):** the SDN ACL is created during setup. Re-run `./prepare-proxmox.sh` from a machine that can reach the host.
 - **Locked out of SSH:** root SSH is disabled by design. Use the Proxmox console/noVNC with the root password, or log in as `access.admin_user` with the committed keys. To restore access, reinstall a key for the administrator account from the console.
@@ -111,7 +111,7 @@ Out of the box, no browser setup is needed:
 
 A standalone Alpine VM named `dns` runs AdGuard Home and Traefik for split-horizon DNS and local TLS. Settings live in the `dns` block of `config/infra.yaml`: `id`, `name`, `datastore`, `bootstrap_user`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`, `deploy.path`, `data_path`, `domain`, `acme_email`. It uses the cloud storage VM's subnet, gateway, CIDR, datastores, and bridge, is cloned from the same Alpine template as `cloud_storage`, and uses `1.1.1.1`/`9.9.9.9` as its own resolvers. The CD Ansible stage installs Docker Engine and Compose, hardens SSH, renders the AdGuard config to `dns.data_path`, and runs `ansible/dns.yml`; the Docker stage rsyncs `docker/dns/` to `dns.deploy.path`, writes `.env`, and runs `docker compose up -d`. Reachable through the same Proxmox SSH jump host with the `CLOUD_STORAGE_DEPLOY_SSH_KEY`. Ports: `53` (tcp/udp), `80`, `443`, `3000`.
 
-Traefik needs the `CF_DNS_API_TOKEN` secret (Cloudflare DNS-01 for a wildcard `*.home.rehacek.dev` certificate); AdGuard needs the `ADGUARD_ADMIN_PASSWORD` secret. See [`docs/dns.md`](docs/dns.md). Inventory group: `dns_hosts`.
+Traefik uses the decrypted `cf_dns_api_token` value (Cloudflare DNS-01 for a wildcard `*.home.rehacek.dev` certificate); AdGuard uses `adguard_admin_password`. See [`docs/dns.md`](docs/dns.md). Inventory group: `dns_hosts`.
 
 ## Playground VM
 

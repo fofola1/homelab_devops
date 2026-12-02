@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build a known_hosts file for the Proxmox host and any extra hosts.
 #
-# The PROXMOX_KNOWN_HOSTS secret is used as the base trust store. Fresh keys
-# obtained with ssh-keyscan are appended as well, so a rotated Proxmox host key
-# does not block every deployment. This is equivalent to accepting a new host
-# key on first use for the affected host.
+# The known_hosts content from SOPS (PROXMOX_KNOWN_HOSTS_FILE) is used as the
+# base trust store. Fresh keys obtained with ssh-keyscan are appended as well,
+# so a rotated Proxmox host key does not block every deployment. This is
+# equivalent to accepting a new host key on first use for the affected host.
 #
 # Set PROXMOX_HOST_KEY_FINGERPRINT to pin a fingerprint (for example the output
 # of "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") and fail when the
@@ -26,8 +26,12 @@ extra_hosts=("$@")
 mkdir -p "$(dirname "${output_file}")"
 : > "${output_file}"
 
-if [[ -n "${PROXMOX_KNOWN_HOSTS:-}" ]]; then
-	printf '%s\n' "${PROXMOX_KNOWN_HOSTS}" >> "${output_file}"
+if [[ -n "${PROXMOX_KNOWN_HOSTS_FILE:-}" ]]; then
+	[[ -f "${PROXMOX_KNOWN_HOSTS_FILE}" ]] || {
+		echo "PROXMOX_KNOWN_HOSTS_FILE does not exist: ${PROXMOX_KNOWN_HOSTS_FILE}" >&2
+		exit 1
+	}
+	cat "${PROXMOX_KNOWN_HOSTS_FILE}" >> "${output_file}"
 fi
 
 hosts=("${hostname}")

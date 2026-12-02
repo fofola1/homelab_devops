@@ -9,6 +9,32 @@ die() {
 	exit 1
 }
 
+ensure_sops_age_key() {
+	local key_file=${SOPS_AGE_KEY_FILE:-${HOME}/.config/sops/age/keys.txt}
+	local recipient
+
+	command -v sops >/dev/null 2>&1 || \
+		die "sops is required. Install it from https://github.com/getsops/sops/releases."
+	if [[ ! -f "${key_file}" ]]; then
+		command -v age-keygen >/dev/null 2>&1 || \
+			die "age-keygen is required to create ${key_file}. Install age from https://github.com/FiloSottile/age/releases."
+		mkdir -p "$(dirname -- "${key_file}")"
+		chmod 700 "$(dirname -- "${key_file}")"
+		age-keygen -o "${key_file}" >/dev/null
+		chmod 600 "${key_file}"
+		echo "${SCRIPT_NAME}: created age key ${key_file}" >&2
+	fi
+
+	recipient=$(sed -n 's/^# public key: \(age1[a-z0-9]*\).*$/\1/p' "${key_file}" | head -n 1)
+	configured_recipient=$(sed -n 's/^[[:space:]]*-[[:space:]]*\(age1[a-z0-9]*\).*$/\1/p' \
+		"${script_directory}/.sops.yaml" | head -n 1)
+	[[ -n "${recipient}" ]] || die "Unable to read the public key from ${key_file}."
+	[[ -n "${configured_recipient}" ]] || die "No age recipient found in ${script_directory}/.sops.yaml."
+	[[ "${recipient}" == "${configured_recipient}" ]] || die \
+		"${key_file} encrypts to ${recipient}, but .sops.yaml uses ${configured_recipient}. Configure the matching key before setup."
+	echo "${SCRIPT_NAME}: SOPS age key ready (${recipient})." >&2
+}
+
 prompt_required() {
 	local prompt=$1
 	local value
@@ -252,6 +278,7 @@ script_directory=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 infra_config_file=${script_directory}/config/infra.yaml
 [[ -f "${infra_config_file}" ]] || die "Infrastructure configuration file not found: ${infra_config_file}"
 report_config_file=${script_directory}/report-proxmox-state.conf
+ensure_sops_age_key
 
 connection=$(prompt_required "SSH root connection (root@host, ssh://root@host, or SSH config alias)")
 parse_connection "${connection}"
