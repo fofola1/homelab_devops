@@ -324,6 +324,20 @@ jobs:
                   echo "dns_host_ip=$(yq '.dns.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
                   echo "dns_deploy_user=$(yq '.access.deploy_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
                   echo "dns_bootstrap_user=$(yq '.dns.bootstrap_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
+            - name: "Load tool versions"
+              id: versions
+              run: |
+                  set -euo pipefail
+                  source .github/versions.env
+                  test -n "${PYTHON_VERSION}"
+                  test -n "${ANSIBLE_VERSION}"
+                  echo "python_version=${PYTHON_VERSION}" >> "$GITHUB_OUTPUT"
+                  echo "ansible_version=${ANSIBLE_VERSION}" >> "$GITHUB_OUTPUT"
+            - name: "Setup Ansible"
+              uses: ./.github/actions/setup-ansible
+              with:
+                  python-version: ${{ steps.versions.outputs.python_version }}
+                  ansible-version: ${{ steps.versions.outputs.ansible_version }}
             - name: "Run Ansible Playbook"
               env:
                   ANSIBLE_HOST_KEY_CHECKING: "true"
@@ -347,8 +361,6 @@ jobs:
               run: |
                   # shellcheck disable=SC2029
                   set -euo pipefail
-                  source .github/versions.env
-                  export TERRAFORM_VERSION ANSIBLE_VERSION
                   test -s ansible/inventory/proxmox.yml
                   test -f ansible/cloud-storage.yml
                   test -f ansible/dns.yml
@@ -432,7 +444,6 @@ jobs:
                   }
                   bootstrap_alpine_deploy "${CLOUD_STORAGE_HOST_IP}" "${CLOUD_STORAGE_GATEWAY}" "Cloud Storage VM" \
                       "${CLOUD_STORAGE_DEPLOY_USER}" "${CLOUD_STORAGE_BOOTSTRAP_USER}"
-                  python -m pip install "ansible==${ANSIBLE_VERSION}" passlib bcrypt
                   ansible-inventory -i ansible/inventory/proxmox.yml --graph cloud_storage_hosts
                   ansible cloud_storage_hosts -i ansible/inventory/proxmox.yml --list-hosts
                   ansible_common_args=(--ssh-common-args="-o ProxyJump=${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}")

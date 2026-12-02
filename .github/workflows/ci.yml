@@ -113,18 +113,21 @@ jobs:
                   set -euo pipefail
                   source .github/versions.env
                   test -n "${PYTHON_VERSION}"
+                  test -n "${ANSIBLE_VERSION}"
+                  test -n "${ANSIBLE_LINT_VERSION}"
                   echo "python_version=${PYTHON_VERSION}" >> "$GITHUB_OUTPUT"
-            - name: "Setup Python"
-              uses: actions/setup-python@v7
+                  echo "ansible_version=${ANSIBLE_VERSION}" >> "$GITHUB_OUTPUT"
+                  echo "ansible_lint_version=${ANSIBLE_LINT_VERSION}" >> "$GITHUB_OUTPUT"
+            - name: "Setup Ansible"
+              uses: ./.github/actions/setup-ansible
               with:
                   python-version: ${{ steps.versions.outputs.python_version }}
-            - name: "Install and run ansible-lint"
+                  ansible-version: ${{ steps.versions.outputs.ansible_version }}
+                  ansible-lint-version: ${{ steps.versions.outputs.ansible_lint_version }}
+            - name: "Run ansible-lint"
               run: |
                   set -euo pipefail
-                  source .github/versions.env
                   test -d ansible
-                  python -m pip install "ansible-lint==${ANSIBLE_LINT_VERSION}"
-                  ansible-galaxy collection install ansible.posix community.general
                   ansible-lint ansible/
 
     lint-docker:
