@@ -210,10 +210,14 @@
       loop:
         - { path: /tank/immich, owner: root, group: root }
         - { path: /tank/filebrowser, owner: "1000", group: "1000" }
+        # FileBrowser runs as uid 1000 and writes its database next to the
+        # config, so both mounted paths must belong to that user.
+        - { path: /tank/filebrowser/data, owner: "1000", group: "1000" }
+        - { path: /tank/filebrowser/folder, owner: "1000", group: "1000" }
 
     - name: Create the FileBrowser configuration if missing
       ansible.builtin.copy:
-        dest: /tank/filebrowser/config.yaml
+        dest: /tank/filebrowser/data/config.yaml
         owner: "1000"
         group: "1000"
         mode: "0644"
