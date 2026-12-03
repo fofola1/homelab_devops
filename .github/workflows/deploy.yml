@@ -215,16 +215,22 @@ jobs:
                   test -n "${PYTHON_VERSION}"
                   test -n "${ANSIBLE_VERSION}"
                   test -n "${SOPS_VERSION}"
+                  test -n "${PASSLIB_VERSION}"
+                  test -n "${BCRYPT_VERSION}"
                   {
                       echo "python_version=${PYTHON_VERSION}"
                       echo "ansible_version=${ANSIBLE_VERSION}"
                       echo "sops_version=${SOPS_VERSION}"
+                      echo "passlib_version=${PASSLIB_VERSION}"
+                      echo "bcrypt_version=${BCRYPT_VERSION}"
                   } >> "$GITHUB_OUTPUT"
             - name: "Setup Ansible"
               uses: ./.github/actions/setup-ansible
               with:
                   python-version: ${{ steps.versions.outputs.python_version }}
                   ansible-version: ${{ steps.versions.outputs.ansible_version }}
+                  passlib-version: ${{ steps.versions.outputs.passlib_version }}
+                  bcrypt-version: ${{ steps.versions.outputs.bcrypt_version }}
             - name: "Load secrets"
               id: secrets
               uses: ./.github/actions/load-secrets
