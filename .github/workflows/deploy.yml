@@ -114,7 +114,8 @@ jobs:
                       echo "::error::No age recipient found in .sops.yaml."
                       exit 1
                   fi
-                  sops --encrypt --input-type binary --output-type binary --age "${recipient}" tfplan > tfplan.enc
+                  sops --config /dev/null --encrypt --input-type binary --output-type binary \
+                      --age "${recipient}" tfplan > tfplan.enc
                   rm --force tfplan
             - name: "Upload encrypted plan"
               uses: actions/upload-artifact@v4
