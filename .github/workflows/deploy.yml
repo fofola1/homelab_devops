@@ -37,6 +37,10 @@ jobs:
               uses: dorny/paths-filter@v4.0.3
               id: filter
               with:
+                  # The repository default branch is dev, so without an explicit
+                  # base the action diffs dev...main instead of this push.
+                  base: ${{ github.event.before }}
+                  ref: ${{ github.sha }}
                   filters: |
                       terraform:
                           - 'terraform/**'
