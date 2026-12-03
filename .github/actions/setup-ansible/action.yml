@@ -12,6 +12,14 @@ inputs:
         description: "ansible-lint version to install; leave empty to skip it."
         required: false
         default: ""
+    passlib-version:
+        description: "passlib version for template password hashing; leave empty to skip it."
+        required: false
+        default: ""
+    bcrypt-version:
+        description: "bcrypt backend for passlib; required when passlib-version is set."
+        required: false
+        default: ""
 
 runs:
     using: "composite"
@@ -27,12 +35,18 @@ runs:
           env:
               ANSIBLE_VERSION: ${{ inputs.ansible-version }}
               ANSIBLE_LINT_VERSION: ${{ inputs.ansible-lint-version }}
+              PASSLIB_VERSION: ${{ inputs.passlib-version }}
+              BCRYPT_VERSION: ${{ inputs.bcrypt-version }}
           run: |
               set -euo pipefail
               test -n "${ANSIBLE_VERSION}"
               packages=("ansible==${ANSIBLE_VERSION}")
               if [[ -n "${ANSIBLE_LINT_VERSION}" ]]; then
                   packages+=("ansible-lint==${ANSIBLE_LINT_VERSION}")
+              fi
+              if [[ -n "${PASSLIB_VERSION}" ]]; then
+                  test -n "${BCRYPT_VERSION}"
+                  packages+=("passlib==${PASSLIB_VERSION}" "bcrypt==${BCRYPT_VERSION}")
               fi
               python -m pip install --upgrade pip
               python -m pip install "${packages[@]}"
