@@ -6,31 +6,44 @@ terraform {
       source  = "bpg/proxmox"
       version = "0.84.0"
     }
+    sops = {
+      source  = "carlpett/sops"
+      version = "1.3.0"
+    }
   }
 
-  backend "s3" {
-    bucket = "tfstate"
-    key    = "proxmox/terraform.tfstate"
-    region = "auto"
-
-    skip_credentials_validation = true
-    skip_metadata_api_check     = true
-    skip_region_validation      = true
-    skip_requesting_account_id  = true
-    skip_s3_checksum            = true
-    use_path_style              = true
-    use_lockfile                = true
-  }
+  # The backend settings live in backend.hcl so local runs and CI initialize it
+  # the same way: terraform init -backend-config=backend.hcl
+  backend "s3" {}
 }
 
 provider "proxmox" {
-  endpoint  = var.proxmox_api_url
-  api_token = var.proxmox_api_token
-  insecure  = var.proxmox_tls_insecure
+  # The API token comes from PROXMOX_VE_API_TOKEN, because provider
+  # configuration cannot read it from the SOPS data source.
+  endpoint = "https://${local.cfg.proxmox.host}:8006/"
+  insecure = var.proxmox_tls_insecure
+}
+
+# Decrypted at plan/apply time by the sops CLI, which is installed in both
+# Terraform jobs. Values land in the state; the bucket is private.
+data "sops_file" "secrets" {
+  source_file = "${path.module}/../config/secrets.enc.yaml"
 }
 
 locals {
   cfg = yamldecode(file("${path.module}/../config/infra.yaml"))
+
+  secrets = data.sops_file.secrets.data
+
+  # The bootstrap account on every VM gets the deployment key; the password is
+  # derived from the same key so cloud-init does not lock accounts that have a
+  # PAM-backed sshd.
+  vm_deploy_ssh_public_key = local.secrets["cloud_storage_deploy_ssh_public_key"]
+  vm_deploy_password       = sha256(chomp(local.secrets["cloud_storage_deploy_ssh_key"]))
+
+  # Cloud image profile selected by cloud_storage.template. Keeping the
+  # profiles in YAML lets Terraform read the active one directly.
+  template = yamldecode(file("${path.module}/templates/${local.cfg.cloud_storage.template}.yaml"))
 
   proxmox_node       = local.cfg.proxmox.node
   vm_id              = local.cfg.cloud_storage.id
@@ -75,10 +88,24 @@ locals {
   dns_bootstrap_user = local.cfg.dns.bootstrap_user
 }
 
+# Cloud image for the managed template. Downloading through the provider
+# replaces the previous curl + upload step in the CD workflow.
+resource "proxmox_virtual_environment_download_file" "cloud_template_image" {
+  content_type        = "import"
+  datastore_id        = local.vm_image_datastore
+  node_name           = local.proxmox_node
+  url                 = local.template.image_url
+  file_name           = local.template.image_file_name
+  checksum            = local.template.image_checksum
+  checksum_algorithm  = local.template.image_checksum_algorithm
+  overwrite_unmanaged = true
+  upload_timeout      = 1800
+}
+
 resource "proxmox_virtual_environment_vm" "template" {
-  name      = var.template.name
+  name      = local.template.name
   node_name = local.proxmox_node
-  vm_id     = var.template.vm_id
+  vm_id     = local.template.vm_id
   started   = false
   template  = true
 
@@ -93,7 +120,7 @@ resource "proxmox_virtual_environment_vm" "template" {
   disk {
     datastore_id = local.vm_datastore
     file_format  = "raw"
-    import_from  = "${local.vm_image_datastore}:import/${var.template.image_file_name}"
+    import_from  = proxmox_virtual_environment_download_file.cloud_template_image.id
     interface    = "scsi0"
   }
 
@@ -165,8 +192,8 @@ resource "proxmox_virtual_environment_vm" "cloud_storage" {
     # The image user has a working doas rule; Ansible bootstraps the deploy user from it.
     user_account {
       username = local.bootstrap_user
-      keys     = [var.vm_deploy_ssh_public_key]
-      password = var.vm_deploy_password
+      keys     = [local.vm_deploy_ssh_public_key]
+      password = local.vm_deploy_password
     }
   }
 }
@@ -220,8 +247,8 @@ resource "proxmox_virtual_environment_vm" "playground" {
     # The image user has a working doas rule; Ansible bootstraps from it.
     user_account {
       username = local.playground_bootstrap_user
-      keys     = [var.vm_deploy_ssh_public_key]
-      password = var.vm_deploy_password
+      keys     = [local.vm_deploy_ssh_public_key]
+      password = local.vm_deploy_password
     }
   }
 }
@@ -276,8 +303,8 @@ resource "proxmox_virtual_environment_vm" "dns" {
     # The image user has a working doas rule; Ansible bootstraps from it.
     user_account {
       username = local.dns_bootstrap_user
-      keys     = [var.vm_deploy_ssh_public_key]
-      password = var.vm_deploy_password
+      keys     = [local.vm_deploy_ssh_public_key]
+      password = local.vm_deploy_password
     }
   }
 }
@@ -347,7 +374,7 @@ resource "proxmox_virtual_environment_container" "monitoring" {
 
     # Root SSH key for provisioning; the CD pipeline uses the deploy key.
     user_account {
-      keys = concat([var.vm_deploy_ssh_public_key], local.admin_authorized_keys)
+      keys = concat([local.vm_deploy_ssh_public_key], local.admin_authorized_keys)
     }
   }
 }

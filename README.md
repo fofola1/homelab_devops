@@ -17,10 +17,10 @@ Terraform provisions a cloud image template and a cloud storage VM on Proxmox, A
 
 ## How the pipelines work
 
-- **CI - Validate** runs on pushes and pull requests to `main` and `dev` and checks Terraform formatting/validation, Ansible lint, compose file validity, the repository layout, and shell scripts with shellcheck.
+- **CI - Validate** runs on pushes and pull requests to `main` and `dev` and checks Terraform formatting/validation, `config/infra.yaml` against `config/infra.schema.json`, GitHub workflow syntax with actionlint, Ansible lint, compose file validity, the repository layout, and shell scripts with shellcheck.
 - **CD - Deploy to Proxmox** runs on pushes to `main` or manually with `workflow_dispatch`. The `force_deploy` input deploys every stage even when change detection finds nothing. The default development branch is `dev`, so day-to-day deployments are started manually from it.
 
-The CD pipeline detects changes and then runs four deployment stages: Terraform plan, Terraform apply, Ansible, and the compose deployment. Each deployment stage joins the Tailscale network with the tagged runner identity. The Proxmox node is used as an SSH jump host for the Cloud Storage VM, so the VM never needs to be reachable from the public internet.
+The CD pipeline detects changes, then runs Terraform plan/apply and one Ansible-driven deployment job. The deploy job configures the VMs and uses Ansible's Docker Compose module to deploy all compose stacks; changing Ansible or Docker files triggers the same job. Terraform and deployment jobs join Tailscale with the tagged runner identity, and the deploy job verifies the committed Proxmox SSH host key before using the node as a jump host. The VMs never need to be reachable from the public internet.
 
 ## Access model
 
@@ -58,11 +58,11 @@ cp report-proxmox-state.conf.example report-proxmox-state.conf
 ./prepare-proxmox.sh
 ```
 
-The setup script asks you to review `config/infra.yaml` and `report-proxmox-state.conf` before it reads them. It then creates the administrator and deployment users, installs the administrator keys, installs the deployment key, creates the API token, creates the ZFS pool, and uploads the repository variables and secrets with `gh`. It reads the VM root password from `VM_ROOT_PASSWORD` in `report-proxmox-state.conf` (or prompts once if unset), hashes it, and uploads the hash as `VM_ROOT_PASSWORD_HASH` for VM console access. It verifies the deployment login and then disables root SSH and password authentication. The SSH connection is reused for the rest of the run. `report-proxmox-state.conf` is gitignored because it can contain the Tailscale OAuth secret; never commit it. See [`docs/deployment.md`](docs/deployment.md) for the full walkthrough and recovery steps.
+The setup script asks you to review `config/infra.yaml` and `report-proxmox-state.conf` before it reads them. It then creates the administrator and deployment users, installs their keys, creates the API token and ZFS pool, and writes the credentials to `config/secrets.enc.yaml` encrypted with SOPS and age. It reads the VM root password from `VM_ROOT_PASSWORD` in `report-proxmox-state.conf` (or prompts once if unset), hashes it, and stores the hash in the encrypted file for VM console access. Back up the age key; the setup can upload it to GitHub as `SOPS_AGE_KEY`. It verifies the deployment login and then disables root SSH and password authentication. `report-proxmox-state.conf` is gitignored because it contains credentials; never commit it. See [`docs/deployment.md`](docs/deployment.md) for the full walkthrough and recovery steps.
 
 ## Configuration
 
-The Proxmox node, ZFS pool, Cloud Storage VM, and access accounts live in the committed [`config/infra.yaml`](config/infra.yaml):
+The Proxmox node, ZFS pool, Cloud Storage VM, and access accounts live in the committed [`config/infra.yaml`](config/infra.yaml). CI validates the file against [`config/infra.schema.json`](config/infra.schema.json), so a missing key or a wrong value type fails the pull request before it reaches a deployment:
 
 ```yaml
 access:
@@ -72,6 +72,7 @@ access:
 
 proxmox:
   node: "nas"
+  host: "100.119.238.101"
   zfs:
     raid_level: "raidz1"
     drives:
@@ -107,34 +108,45 @@ dns:
   acme_email: "admin@rehacek.dev"
 ```
 
-The interactive setup writes these repository variables from `report-proxmox-state.conf`:
+## Secrets
 
-| Variable | Description |
+Every credential lives in [`config/secrets.enc.yaml`](config/secrets.enc.yaml), a SOPS file encrypted with the age recipient in [`.sops.yaml`](.sops.yaml). The only GitHub secret is `SOPS_AGE_KEY`, the age private key that decrypts it.
+
+| Location | Contents |
 | --- | --- |
-| `TS_PROXMOX_HOSTNAME` | Proxmox host address over Tailscale (fetched automatically during setup). |
-| `PROXMOX_HOST_KEY_FINGERPRINT` | Pinned Proxmox host key fingerprint (fetched automatically during setup). |
-| `TF_STATE_S3_URL` | S3 endpoint URL when the optional S3 state backend is used. |
-| `TF_STATE_S3_NAME` | S3 bucket name when the optional S3 state backend is used (defaults to `tfstate`). |
-| `TERRAFORM_STATE_TO_GIT` | Whether to mirror the Terraform state to the `terraform-state` branch; default `true`. |
+| `config/infra.yaml` | Non-secret infrastructure values (node, addresses, VM sizes, access users), validated against `config/infra.schema.json`. |
+| `config/ssh/known_hosts` | Committed public Proxmox host key, pinned by its encrypted fingerprint. |
+| `config/secrets.enc.yaml` | Proxmox API token, deployment SSH keys, pinned host-key fingerprint, root password hash, Tailscale OAuth client, R2 access keys, Cloudflare token, AdGuard password. |
+| `.sops.yaml` | The age public recipient. Committed. |
+| `SOPS_AGE_KEY` (GitHub secret) | The age private key. Never committed. |
 
-It also creates the secrets `PROXMOX_DEPLOY_SSH_KEY`, `CLOUD_STORAGE_DEPLOY_SSH_KEY`, `PROXMOX_KNOWN_HOSTS`, `PVE_API_TOKEN`, `PVE_API_TOKEN_ID`, `PVE_API_TOKEN_SECRET`, `VM_ROOT_PASSWORD_HASH`, `TS_OAUTH_CLIENT_ID`, and `TS_OAUTH_SECRET`. The DNS stack additionally uses the secrets `CF_DNS_API_TOKEN` (Cloudflare API token for DNS-01) and `ADGUARD_ADMIN_PASSWORD` (AdGuard Home admin password); `report-proxmox-state.sh` uploads them when set, or add them with `gh secret set CF_DNS_API_TOKEN` / `gh secret set ADGUARD_ADMIN_PASSWORD`. The setup reads `VM_ROOT_PASSWORD` from `report-proxmox-state.conf` (or prompts once when it is unset) and uploads its hash as `VM_ROOT_PASSWORD_HASH`, which sets the root password on the Cloud Storage VM for console break-glass.
+`./prepare-proxmox.sh` creates the age key at `~/.config/sops/age/keys.txt` when it is missing, and `scripts/report-proxmox-state.sh` writes `config/secrets.enc.yaml` from `report-proxmox-state.conf` and offers to upload `SOPS_AGE_KEY` as the repository secret. The one-time migration workflow has run and committed the encrypted file; it is removed after that migration. Keep the legacy GitHub secrets until the encrypted file reaches `main` and a deployment succeeds, then remove them. Back the age key file up: losing it means re-encrypting every SOPS file.
+
+The `terraform-plan`, `terraform-apply`, and unified `deploy` jobs start with the `.github/actions/load-secrets` composite action, which decrypts the file, masks the values, exports them as environment variables, writes the SSH keys to the runner and starts `ssh-agent`. Terraform also reads the same file with the `carlpett/sops` provider, and the Ansible playbooks read it with the `community.sops.sops` lookup, so the values are never copied into workflow YAML.
+
+To edit a secret:
+
+```bash
+sops config/secrets.enc.yaml    # decrypts to $EDITOR, re-encrypts on save
+git add config/secrets.enc.yaml
+```
+
+The setup reads `VM_ROOT_PASSWORD` from `report-proxmox-state.conf` (or prompts once when it is unset) and stores its hash as `vm_root_password_hash`, which sets the root password on the Cloud Storage VM for console break-glass.
 
 The administrator public keys are committed under `config/ssh/admin/` (one or more `*.pub` files). They are public by design; private keys must never be committed.
 
-When the optional S3 state backend is configured, it also creates the repository variable `TF_STATE_S3_URL`, the repository variable `TF_STATE_S3_NAME`, the secret `TF_STATE_S3_KEY_ID`, and the secret `TF_STATE_S3_KEY_SECRET`. The S3 values are read from `report-proxmox-state.conf`, with `report-proxmox-state.conf.example` used as a fallback for values that are empty there.
-
 ## VM templates
 
-The first CD run downloads the selected cloud image, uploads it to Proxmox, and creates a reusable template through Terraform. The cloud storage VM is then cloned from that managed template, so a clean Proxmox installation does not require a pre-existing template.
+The first CD run downloads the selected cloud image with the Proxmox provider (`proxmox_virtual_environment_download_file`) and creates a reusable template through Terraform. The cloud storage VM is then cloned from that managed template, so a clean Proxmox installation does not require a pre-existing template.
 
-Template profiles live in `terraform/templates/` and each `.tfvars` file holds one `template` object with the image URL, file name, checksum, and Proxmox VM ID for that image. The profile used by the deployment is selected with the `cloud_storage.template` value in `config/infra.yaml` (default `alpine-324`), which holds the profile file name without the `.tfvars` suffix (for example `alpine-324`).
+Template profiles live in `terraform/templates/` and each `.yaml` file holds the image URL, file name, checksum, and Proxmox VM ID for that image. The profile used by the deployment is selected with the `cloud_storage.template` value in `config/infra.yaml` (default `alpine-324`), which holds the profile file name without the `.yaml` suffix (for example `alpine-324`). Terraform reads both files with `yamldecode()`, so no workflow step parses them.
 
 To add or switch a template:
 
-1. Add `terraform/templates/<name>.tfvars` with the `template` object for the new image.
+1. Add `terraform/templates/<name>.yaml` with the image URL, file name, checksum, algorithm, name, and VM ID.
 2. Set `cloud_storage.template` in `config/infra.yaml` to `<name>`.
 
-The CD workflow resolves the selected profile, uploads its image, and plans and applies the VM from it, so adding or changing a template only ever touches the new profile file and the repository variable. VM address, ID, storage, gateway, and deployment settings remain in `config/infra.yaml`.
+Terraform downloads and verifies the selected image, then plans and applies the VM from it, so adding or changing a template only touches the new profile file and `config/infra.yaml`. VM address, ID, storage, gateway, deployment settings, and the Proxmox host address remain in `config/infra.yaml`.
 
 Changing the `cloud_storage.template` value in `config/infra.yaml` requires a manual workflow run (`workflow_dispatch`) to trigger a deployment.
 
@@ -169,24 +181,24 @@ A separate Alpine VM named `dns` runs **AdGuard Home** (DNS) and **Traefik** (lo
 
 ### What you need from you (one-time)
 
-1. **Cloudflare API token** for `rehacek.dev` (see `docs/dns.md`). Add it as the GitHub secret `CF_DNS_API_TOKEN`.
-2. **AdGuard admin password.** Add it as the GitHub secret `ADGUARD_ADMIN_PASSWORD`.
+1. **Cloudflare API token** for `rehacek.dev` (see `docs/dns.md`). Store it as `cf_dns_api_token` in `config/secrets.enc.yaml` using `sops config/secrets.enc.yaml`.
+2. **AdGuard admin password.** Store it as `adguard_admin_password` in the same encrypted file. Never put either value in a GitHub secret or unencrypted file in the repository.
 3. **LAN DNS:** point your router/DHCP server at `10.10.10.33`, or set DNS on clients manually. See `docs/dns.md`.
 4. Optional: change `dns.acme_email` in `config/infra.yaml` to your email for Let's Encrypt notices.
 
 ## Rotating SSH keys
 
 - **Administrator:** add a new `.pub` file to `config/ssh/admin/`, rerun `./prepare-proxmox.sh` to install it on the host, and rerun the Ansible stage to install it on the VM. Verify the new login, then remove the old file. Multiple keys are supported and the playbook keeps the VM authorized keys in sync with the directory.
-- **Deployment:** generate a new key, authorize it for the deployment user, update the matching GitHub secret (`PROXMOX_DEPLOY_SSH_KEY` or `CLOUD_STORAGE_DEPLOY_SSH_KEY`), and remove the old key. The two targets are independent, so rotating one never locks you out of the other.
+- **Deployment:** generate a new key, authorize it for the deployment user, update `proxmox_deploy_ssh_key` or `cloud_storage_deploy_ssh_key` in `config/secrets.enc.yaml` with `sops config/secrets.enc.yaml`, then commit the encrypted file. The two targets are independent, so rotating one never locks you out of the other.
 - **Recovery:** root SSH is disabled. Use the Proxmox console/noVNC with the root password, or the administrator account, to restore access.
 
 ## Terraform state
 
-State is stored in the S3 backend configured in `terraform/main.tf` (Cloudflare R2) and is read and written by the Terraform plan and apply jobs during deployment.
+State lives in the S3 backend (Cloudflare R2) configured in `terraform/backend.hcl`; both Terraform jobs initialize it with `terraform init -backend-config=backend.hcl`. The state is never mirrored to a git branch, because this repository is public.
 
-The state is mirrored to the dedicated `terraform-state` git branch as well; uploading to that branch can be disabled with the `TERRAFORM_STATE_TO_GIT` repository variable. Do not delete the branch: Terraform would no longer know about the existing template and VM, and the next apply would try to create them again.
+The plan job writes `tfplan`, encrypts it with age to the recipient in `.sops.yaml` using SOPS, and uploads only `tfplan.enc` as a short-lived artifact. The apply job downloads it, decrypts it with `SOPS_AGE_KEY`, and runs `terraform apply` on exactly that plan, so the reviewed plan is the plan that is applied and no plaintext plan ever leaves the runner.
 
-The state contains only infrastructure attributes, the cloud-init public key, and a masked placeholder for the bootstrap password derived from `CLOUD_STORAGE_DEPLOY_SSH_KEY` — not the Proxmox API token, the password itself, or any S3 credential. Plan files are not uploaded as artifacts because this repository is public and plans contain sensitive values; the apply job regenerates the plan locally.
+Terraform's SOPS data source marks its values sensitive in CLI output, but decrypted values are still stored in state. The R2 bucket therefore contains the credentials in `config/secrets.enc.yaml` as Terraform state data; restrict R2 access to the deployment identity and administrators, and never mirror the state into this public Git repository.
 
 ## Local validation
 
@@ -201,11 +213,11 @@ shellcheck scripts/*.sh prepare-proxmox.sh prepare-proxmox-remote.sh
 
 ## Troubleshooting
 
-- **Host key verification failed:** the workflow seeds `known_hosts` from `PROXMOX_KNOWN_HOSTS` and refreshes it with `ssh-keyscan`. Re-run the setup if the secret belongs to an old host.
+- **Host key verification failed:** the workflow verifies the committed `config/ssh/known_hosts` entry against the encrypted fingerprint. Rerun `./prepare-proxmox.sh` after a legitimate host-key rotation, then commit the updated public host key.
 - **Cannot SSH to the Proxmox host:** use the administrator account and the committed keys. Root SSH is intentionally disabled; use the console/noVNC with the root password for break-glass access.
 - **Cannot SSH to the Cloud Storage VM:** use the administrator account or the deployment key from `CLOUD_STORAGE_DEPLOY_SSH_KEY`. The deployment user is `access.deploy_user`; `alpine` is only the temporary bootstrap account and is locked once Ansible runs. If bootstrap fails, check that `cloud_storage.bootstrap_user` matches the image user and that `apk add sudo` can reach the repositories.
 - **Cloud-init reports `status: error`:** the CD pipeline waits for cloud-init but reports its status instead of failing; Ansible fixes DNS and packages itself and prints the detailed status. Check that output and verify `cloud_storage.network.gateway` in `config/infra.yaml` if packages still fail.
 - **Failed to update the package cache:** the VM has a static address, so Terraform and Ansible configure DNS explicitly. Check the network diagnostics the Ansible job prints and verify the gateway from `cloud_storage.network.gateway` in `config/infra.yaml`.
-- **VM already exists:** restore the `terraform-state` branch, or import the existing VM, before applying again.
+- **VM already exists:** import the existing VM into the state before applying again.
 
 More recovery notes are in [`docs/deployment.md`](docs/deployment.md).

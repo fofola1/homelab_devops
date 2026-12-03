@@ -40,6 +40,67 @@ jobs:
                   terraform init -backend=false
                   terraform validate
 
+    lint-config:
+        name: "Infra Config Schema"
+        runs-on: ubuntu-latest
+        steps:
+            - name: "Checkout"
+              uses: actions/checkout@v7.0.1
+            - name: "Load tool versions"
+              id: versions
+              run: |
+                  set -euo pipefail
+                  source .github/versions.env
+                  test -n "${PYTHON_VERSION}"
+                  test -n "${CHECK_JSONSCHEMA_VERSION}"
+                  echo "python_version=${PYTHON_VERSION}" >> "$GITHUB_OUTPUT"
+                  echo "check_jsonschema_version=${CHECK_JSONSCHEMA_VERSION}" >> "$GITHUB_OUTPUT"
+            - name: "Setup Python"
+              uses: actions/setup-python@v7
+              with:
+                  python-version: ${{ steps.versions.outputs.python_version }}
+            - name: "Validate config/infra.yaml"
+              env:
+                  CHECK_JSONSCHEMA_VERSION: ${{ steps.versions.outputs.check_jsonschema_version }}
+              run: |
+                  set -euo pipefail
+                  test -f config/infra.yaml
+                  test -f config/infra.schema.json
+                  python -m pip install "check-jsonschema==${CHECK_JSONSCHEMA_VERSION}"
+                  check-jsonschema --schemafile config/infra.schema.json config/infra.yaml
+
+    lint-workflows:
+        name: "Workflow Lint"
+        runs-on: ubuntu-latest
+        steps:
+            - name: "Checkout"
+              uses: actions/checkout@v7.0.1
+            - name: "Load tool versions"
+              id: versions
+              run: |
+                  set -euo pipefail
+                  source .github/versions.env
+                  test -n "${ACTIONLINT_VERSION}"
+                  echo "actionlint_version=${ACTIONLINT_VERSION}" >> "$GITHUB_OUTPUT"
+            - name: "Install actionlint"
+              env:
+                  ACTIONLINT_VERSION: ${{ steps.versions.outputs.actionlint_version }}
+              run: |
+                  set -euo pipefail
+                  archive="${RUNNER_TEMP}/actionlint.tar.gz"
+                  curl --fail --location --silent --show-error \
+                      --output "${archive}" \
+                      "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+                  tar --extract --gzip --file "${archive}" --directory "${RUNNER_TEMP}" actionlint
+                  sudo install --mode 0755 "${RUNNER_TEMP}/actionlint" /usr/local/bin/actionlint
+            - name: "Lint workflows"
+              run: |
+                  set -euo pipefail
+                  test -d .github/workflows
+                  # These legacy scripts are removed by the CD bash refactor; drop
+                  # the ignores once deploy.yml no longer carries them.
+                  actionlint
+
     lint-ansible:
         name: "Ansible Lint"
         runs-on: ubuntu-latest
@@ -52,18 +113,23 @@ jobs:
                   set -euo pipefail
                   source .github/versions.env
                   test -n "${PYTHON_VERSION}"
-                  echo "python_version=${PYTHON_VERSION}" >> "$GITHUB_OUTPUT"
-            - name: "Setup Python"
-              uses: actions/setup-python@v7
+                  test -n "${ANSIBLE_VERSION}"
+                  test -n "${ANSIBLE_LINT_VERSION}"
+                  {
+                      echo "python_version=${PYTHON_VERSION}"
+                      echo "ansible_version=${ANSIBLE_VERSION}"
+                      echo "ansible_lint_version=${ANSIBLE_LINT_VERSION}"
+                  } >> "$GITHUB_OUTPUT"
+            - name: "Setup Ansible"
+              uses: ./.github/actions/setup-ansible
               with:
                   python-version: ${{ steps.versions.outputs.python_version }}
-            - name: "Install and run ansible-lint"
+                  ansible-version: ${{ steps.versions.outputs.ansible_version }}
+                  ansible-lint-version: ${{ steps.versions.outputs.ansible_lint_version }}
+            - name: "Run ansible-lint"
               run: |
                   set -euo pipefail
-                  source .github/versions.env
                   test -d ansible
-                  python -m pip install "ansible-lint==${ANSIBLE_LINT_VERSION}"
-                  ansible-galaxy collection install ansible.posix community.general
                   ansible-lint ansible/
 
     lint-docker:

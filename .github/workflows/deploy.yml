@@ -47,10 +47,13 @@ jobs:
                           - 'prepare-proxmox-remote.sh'
                           - 'scripts/proxmox-known-hosts.sh'
                           - 'scripts/report-proxmox-state.sh'
-                          - 'scripts/terraform-state.sh'
                       ansible:
                           - 'ansible/**'
                           - 'config/**'
+                          - '.github/actions/**'
+                          - 'scripts/bootstrap-alpine-deploy.sh'
+                          - 'scripts/wait-for-proxmox-guest-key.sh'
+                          - 'scripts/proxmox-known-hosts.sh'
                           - 'docker/monitoring/**'
                       docker:
                           - 'docker/**'
@@ -62,122 +65,60 @@ jobs:
         if: needs.detect-changes.outputs.terraform == 'true' || needs.detect-changes.outputs.force_deploy == 'true'
         runs-on: ubuntu-latest
         env:
-            AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_S3_KEY_ID }}
-            AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_S3_KEY_SECRET }}
-            AWS_ENDPOINT_URL_S3: ${{ vars.TF_STATE_S3_URL }}
-            TF_STATE_S3_NAME: ${{ vars.TF_STATE_S3_NAME || 'tfstate' }}
+            SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
         steps:
             - name: "Checkout"
               uses: actions/checkout@v7.0.1
-            - name: "Restore Terraform state"
-              run: bash scripts/terraform-state.sh restore
-            - name: "Connect to Tailscale"
-              uses: tailscale/github-action@v4.4.0
-              with:
-                  oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-                  oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-                  tags: tag:proxmox-ci
             - name: "Load tool versions"
               id: versions
               run: |
                   set -euo pipefail
                   source .github/versions.env
                   test -n "${TERRAFORM_VERSION}"
+                  test -n "${SOPS_VERSION}"
                   echo "terraform_version=${TERRAFORM_VERSION}" >> "$GITHUB_OUTPUT"
+                  echo "sops_version=${SOPS_VERSION}" >> "$GITHUB_OUTPUT"
+            - name: "Load secrets"
+              id: secrets
+              uses: ./.github/actions/load-secrets
+              with:
+                  sops-version: ${{ steps.versions.outputs.sops_version }}
+            - name: "Connect to Proxmox"
+              uses: ./.github/actions/connect-proxmox
+              with:
+                  tailscale-client-id: ${{ steps.secrets.outputs.tailscale_client_id }}
+                  tailscale-client-secret: ${{ steps.secrets.outputs.tailscale_client_secret }}
+                  host: ${{ steps.secrets.outputs.proxmox_host }}
+                  deploy-user: ${{ steps.secrets.outputs.proxmox_deploy_user }}
             - name: "Setup Terraform"
               uses: hashicorp/setup-terraform@v4.0.1
               with:
                   terraform_version: ${{ steps.versions.outputs.terraform_version }}
-            - name: "Prepare VM deploy SSH key"
-              id: ssh-key
-              env:
-                  CLOUD_STORAGE_DEPLOY_SSH_KEY: ${{ secrets.CLOUD_STORAGE_DEPLOY_SSH_KEY }}
-              run: |
-                  set -euo pipefail
-                  test -n "${CLOUD_STORAGE_DEPLOY_SSH_KEY}"
-                  public_key=$(ssh-keygen -y -f <(printf '%s\n' "${CLOUD_STORAGE_DEPLOY_SSH_KEY}"))
-                  test -n "${public_key}"
-                  bootstrap_password=$(printf '%s' "${CLOUD_STORAGE_DEPLOY_SSH_KEY}" | sha256sum | cut -d' ' -f1)
-                  echo "::add-mask::${bootstrap_password}"
-                  echo "public_key=${public_key}" >> "$GITHUB_OUTPUT"
-                  echo "bootstrap_password=${bootstrap_password}" >> "$GITHUB_OUTPUT"
-            - name: "Resolve template profile"
-              id: template
-              run: |
-                  set -euo pipefail
-                  template_name="$(yq '.cloud_storage.template' config/infra.yaml)"
-                  template_name="${template_name:-alpine-324}"
-                  template_file="terraform/templates/${template_name}.tfvars"
-                  test -f "${template_file}"
-                  image_url=$(sed -n 's|^[[:space:]]*image_url[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_file_name=$(sed -n 's|^[[:space:]]*image_file_name[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_checksum=$(sed -n 's|^[[:space:]]*image_checksum[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_checksum_algorithm=$(sed -n 's|^[[:space:]]*image_checksum_algorithm[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  test -n "${image_url}"
-                  test -n "${image_file_name}"
-                  test -n "${image_checksum}"
-                  test -n "${image_checksum_algorithm}"
-                  echo "name=${template_name}" >> "${GITHUB_OUTPUT}"
-                  echo "tfvars=templates/${template_name}.tfvars" >> "${GITHUB_OUTPUT}"
-                  echo "image_url=${image_url}" >> "${GITHUB_OUTPUT}"
-                  echo "image_file_name=${image_file_name}" >> "${GITHUB_OUTPUT}"
-                  echo "image_checksum=${image_checksum}" >> "${GITHUB_OUTPUT}"
-                  echo "image_checksum_algorithm=${image_checksum_algorithm}" >> "${GITHUB_OUTPUT}"
-
-            - name: "Resolve infrastructure configuration"
-              id: infra
-              run: |
-                  set -euo pipefail
-                  echo "proxmox_node=$(yq '.proxmox.node' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_id=$(yq '.cloud_storage.id' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_datastore=$(yq '.cloud_storage.datastore' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_image_datastore=$(yq '.cloud_storage.image_datastore' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_host_ip=$(yq '.cloud_storage.network.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_ipv4_cidr=$(yq '.cloud_storage.network.cidr' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_ipv4_gateway=$(yq '.cloud_storage.network.gateway' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_deploy_path=$(yq '.cloud_storage.deploy.path' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_deploy_user=$(yq '.access.deploy_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-            - name: "Upload cloud image to Proxmox"
-              env:
-                  PROXMOX_API_URL: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/api2/json
-                  PROXMOX_API_TOKEN: ${{ secrets.PVE_API_TOKEN }}
-                  PROXMOX_NODE: ${{ steps.infra.outputs.proxmox_node }}
-                  IMAGE_DATASTORE: ${{ steps.infra.outputs.cloud_storage_image_datastore }}
-                  IMAGE_URL: ${{ steps.template.outputs.image_url }}
-                  IMAGE_FILE_NAME: ${{ steps.template.outputs.image_file_name }}
-                  IMAGE_SHA512: ${{ steps.template.outputs.image_checksum }}
-                  IMAGE_CHECKSUM_ALGORITHM: ${{ steps.template.outputs.image_checksum_algorithm }}
-              run: |
-                  set -euo pipefail
-                  image_path="${RUNNER_TEMP}/${IMAGE_FILE_NAME}"
-                  curl --fail --location --retry 5 --output "${image_path}" "${IMAGE_URL}"
-                  printf '%s  %s\n' "${IMAGE_SHA512}" "${image_path}" | "${IMAGE_CHECKSUM_ALGORITHM}sum" --check --status
-                  auth_header="Authorization: PVEAPIToken=${PROXMOX_API_TOKEN}"
-                  content_url="${PROXMOX_API_URL}/nodes/${PROXMOX_NODE}/storage/${IMAGE_DATASTORE}/content?content=import"
-                  content_response=$(mktemp)
-                  trap 'rm -f "${content_response}"' EXIT
-                  curl --insecure --fail-with-body --silent --show-error --header "${auth_header}" \
-                      "${content_url}" > "${content_response}"
-                  if ! jq -e --arg volume "${IMAGE_DATASTORE}:import/${IMAGE_FILE_NAME}" \
-                      '.data[] | select(.volid == $volume)' "${content_response}" >/dev/null; then
-                      curl --insecure --fail-with-body --silent --show-error --header "${auth_header}" \
-                          --form "content=import" \
-                          --form "filename=@${image_path}" \
-                          "${PROXMOX_API_URL}/nodes/${PROXMOX_NODE}/storage/${IMAGE_DATASTORE}/upload"
-                  fi
             - name: "Terraform Init & Plan"
-              env:
-                  PM_API_URL: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/
-                  PM_API_TOKEN_ID: ${{ secrets.PVE_API_TOKEN_ID }}
-                  PM_API_TOKEN_SECRET: ${{ secrets.PVE_API_TOKEN_SECRET }}
-                  TF_VAR_proxmox_api_url: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/
-                  TF_VAR_proxmox_api_token: ${{ secrets.PVE_API_TOKEN_ID }}=${{ secrets.PVE_API_TOKEN_SECRET }}
-                  TF_VAR_vm_deploy_ssh_public_key: ${{ steps.ssh-key.outputs.public_key }}
-                  TF_VAR_vm_deploy_password: ${{ steps.ssh-key.outputs.bootstrap_password }}
               run: |
+                  set -euo pipefail
                   cd terraform
-                  terraform init -backend-config="bucket=${TF_STATE_S3_NAME}" -reconfigure -force-copy
-                  terraform plan -var-file="${{ steps.template.outputs.tfvars }}" -out=tfplan
+                  terraform init -backend-config=backend.hcl -input=false
+                  terraform plan -out=tfplan
+            - name: "Encrypt plan"
+              run: |
+                  set -euo pipefail
+                  test -n "${SOPS_AGE_KEY}"
+                  cd terraform
+                  recipient=$(yq '.creation_rules[0].key_groups[0].age[0]' ../.sops.yaml)
+                  if [[ -z "${recipient}" || "${recipient}" == null ]]; then
+                      echo "::error::No age recipient found in .sops.yaml."
+                      exit 1
+                  fi
+                  sops --encrypt --input-type binary --output-type binary --age "${recipient}" tfplan > tfplan.enc
+                  rm --force tfplan
+            - name: "Upload encrypted plan"
+              uses: actions/upload-artifact@v4
+              with:
+                  name: "terraform-plan"
+                  path: "terraform/tfplan.enc"
+                  retention-days: 1
+                  if-no-files-found: error
 
     terraform-apply:
         name: "2. Terraform Apply"
@@ -186,95 +127,56 @@ jobs:
         environment: prod
         if: needs.detect-changes.outputs.terraform == 'true' || needs.detect-changes.outputs.force_deploy == 'true'
         runs-on: ubuntu-latest
-        permissions:
-            contents: write
         env:
-            AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_S3_KEY_ID }}
-            AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_S3_KEY_SECRET }}
-            AWS_ENDPOINT_URL_S3: ${{ vars.TF_STATE_S3_URL }}
-            TF_STATE_S3_NAME: ${{ vars.TF_STATE_S3_NAME || 'tfstate' }}
+            SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
         steps:
             - name: "Checkout"
               uses: actions/checkout@v7.0.1
-            - name: "Restore Terraform state"
-              run: bash scripts/terraform-state.sh restore
-            - name: "Connect to Tailscale"
-              uses: tailscale/github-action@v4.4.0
-              with:
-                  oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-                  oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-                  tags: tag:proxmox-ci
             - name: "Load tool versions"
               id: versions
               run: |
                   set -euo pipefail
                   source .github/versions.env
                   test -n "${TERRAFORM_VERSION}"
+                  test -n "${SOPS_VERSION}"
                   echo "terraform_version=${TERRAFORM_VERSION}" >> "$GITHUB_OUTPUT"
+                  echo "sops_version=${SOPS_VERSION}" >> "$GITHUB_OUTPUT"
+            - name: "Load secrets"
+              id: secrets
+              uses: ./.github/actions/load-secrets
+              with:
+                  sops-version: ${{ steps.versions.outputs.sops_version }}
+            - name: "Connect to Proxmox"
+              uses: ./.github/actions/connect-proxmox
+              with:
+                  tailscale-client-id: ${{ steps.secrets.outputs.tailscale_client_id }}
+                  tailscale-client-secret: ${{ steps.secrets.outputs.tailscale_client_secret }}
+                  host: ${{ steps.secrets.outputs.proxmox_host }}
+                  deploy-user: ${{ steps.secrets.outputs.proxmox_deploy_user }}
             - name: "Setup Terraform"
               uses: hashicorp/setup-terraform@v4.0.1
               with:
                   terraform_version: ${{ steps.versions.outputs.terraform_version }}
-            - name: "Prepare VM deploy SSH key"
-              id: ssh-key
-              env:
-                  CLOUD_STORAGE_DEPLOY_SSH_KEY: ${{ secrets.CLOUD_STORAGE_DEPLOY_SSH_KEY }}
-              run: |
-                  set -euo pipefail
-                  test -n "${CLOUD_STORAGE_DEPLOY_SSH_KEY}"
-                  public_key=$(ssh-keygen -y -f <(printf '%s\n' "${CLOUD_STORAGE_DEPLOY_SSH_KEY}"))
-                  test -n "${public_key}"
-                  bootstrap_password=$(printf '%s' "${CLOUD_STORAGE_DEPLOY_SSH_KEY}" | sha256sum | cut -d' ' -f1)
-                  echo "::add-mask::${bootstrap_password}"
-                  echo "public_key=${public_key}" >> "$GITHUB_OUTPUT"
-                  echo "bootstrap_password=${bootstrap_password}" >> "$GITHUB_OUTPUT"
-            - name: "Resolve template profile"
-              id: template
-              run: |
-                  set -euo pipefail
-                  template_name="$(yq '.cloud_storage.template' config/infra.yaml)"
-                  template_name="${template_name:-alpine-324}"
-                  template_file="terraform/templates/${template_name}.tfvars"
-                  test -f "${template_file}"
-                  image_url=$(sed -n 's|^[[:space:]]*image_url[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_file_name=$(sed -n 's|^[[:space:]]*image_file_name[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_checksum=$(sed -n 's|^[[:space:]]*image_checksum[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  image_checksum_algorithm=$(sed -n 's|^[[:space:]]*image_checksum_algorithm[[:space:]]*=[[:space:]]*"\([^"]*\)".*|\1|p' "${template_file}" | head -n 1)
-                  test -n "${image_url}"
-                  test -n "${image_file_name}"
-                  test -n "${image_checksum}"
-                  test -n "${image_checksum_algorithm}"
-                  echo "name=${template_name}" >> "${GITHUB_OUTPUT}"
-                  echo "tfvars=templates/${template_name}.tfvars" >> "${GITHUB_OUTPUT}"
-                  echo "image_url=${image_url}" >> "${GITHUB_OUTPUT}"
-                  echo "image_file_name=${image_file_name}" >> "${GITHUB_OUTPUT}"
-                  echo "image_checksum=${image_checksum}" >> "${GITHUB_OUTPUT}"
-                  echo "image_checksum_algorithm=${image_checksum_algorithm}" >> "${GITHUB_OUTPUT}"
+            - name: "Download encrypted plan"
+              uses: actions/download-artifact@v4
+              with:
+                  name: "terraform-plan"
+                  path: "terraform"
             - name: "Terraform Init & Apply"
-              env:
-                  PM_API_URL: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/
-                  PM_API_TOKEN_ID: ${{ secrets.PVE_API_TOKEN_ID }}
-                  PM_API_TOKEN_SECRET: ${{ secrets.PVE_API_TOKEN_SECRET }}
-                  TF_VAR_proxmox_api_url: https://${{ vars.TS_PROXMOX_HOSTNAME }}:8006/
-                  TF_VAR_proxmox_api_token: ${{ secrets.PVE_API_TOKEN_ID }}=${{ secrets.PVE_API_TOKEN_SECRET }}
-                  TF_VAR_vm_deploy_ssh_public_key: ${{ steps.ssh-key.outputs.public_key }}
-                  TF_VAR_vm_deploy_password: ${{ steps.ssh-key.outputs.bootstrap_password }}
               run: |
+                  set -euo pipefail
+                  test -n "${SOPS_AGE_KEY}"
                   cd terraform
-                  terraform init -backend-config="bucket=${TF_STATE_S3_NAME}" -reconfigure -force-copy
-                  # Regenerate the plan in this job instead of uploading the plan
-                  # file as an artifact: this repository is public and plan files
-                  # contain sensitive variable values.
-                  terraform plan -var-file="${{ steps.template.outputs.tfvars }}" -out=tfplan
+                  test -s tfplan.enc
+                  sops --decrypt --input-type binary --output-type binary tfplan.enc > tfplan
+                  rm --force tfplan.enc
+                  terraform init -backend-config=backend.hcl -input=false
+                  # Applies exactly the reviewed plan; nothing is re-planned here
+                  # and no plaintext plan leaves the runner.
                   terraform apply -auto-approve tfplan
-            - name: "Save Terraform state"
-              if: always()
-              env:
-                  TERRAFORM_STATE_TO_GIT: ${{ vars.TERRAFORM_STATE_TO_GIT }}
-              run: bash scripts/terraform-state.sh save
 
-    ansible:
-        name: "3. Run Ansible (Docker)"
+    deploy:
+        name: "3. Deploy workloads with Ansible"
         timeout-minutes: 90
         needs: [detect-changes, terraform-apply]
         environment: prod
@@ -290,336 +192,118 @@ jobs:
             ) &&
             (
                 needs.detect-changes.outputs.ansible == 'true' ||
+                needs.detect-changes.outputs.docker == 'true' ||
                 needs.detect-changes.outputs.terraform == 'true' ||
                 needs.detect-changes.outputs.force_deploy == 'true'
             )
         runs-on: ubuntu-latest
+        env:
+            SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
         steps:
             - name: "Checkout"
               uses: actions/checkout@v7.0.1
-            - name: "Connect to Tailscale"
-              uses: tailscale/github-action@v4.4.0
-              with:
-                  oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-                  oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-                  tags: tag:proxmox-ci
-            - name: "Setup SSH Agent"
-              uses: webfactory/ssh-agent@v0.10.0
-              with:
-                  ssh-private-key: |
-                      ${{ secrets.PROXMOX_DEPLOY_SSH_KEY }}
-                      ${{ secrets.CLOUD_STORAGE_DEPLOY_SSH_KEY }}
-            - name: "Resolve infrastructure configuration"
-              id: infra
+            - name: "Load tool versions"
+              id: versions
               run: |
-                  set -euo pipefail
-                  echo "proxmox_deploy_user=$(yq '.access.deploy_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_host_ip=$(yq '.cloud_storage.network.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_deploy_user=$(yq '.access.deploy_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_deploy_path=$(yq '.cloud_storage.deploy.path' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_bootstrap_user=$(yq '.cloud_storage.bootstrap_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_gateway=$(yq '.cloud_storage.network.gateway' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "monitoring_host_ip=$(yq '.monitoring.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "playground_host_ip=$(yq '.playground.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "dns_host_ip=$(yq '.dns.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "dns_deploy_user=$(yq '.access.deploy_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "dns_bootstrap_user=$(yq '.dns.bootstrap_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-            - name: "Run Ansible Playbook"
-              env:
-                  ANSIBLE_HOST_KEY_CHECKING: "true"
-                  TS_PROXMOX_HOSTNAME: ${{ vars.TS_PROXMOX_HOSTNAME }}
-                  PROXMOX_DEPLOY_USER: ${{ steps.infra.outputs.proxmox_deploy_user }}
-                  CLOUD_STORAGE_HOST_IP: ${{ steps.infra.outputs.cloud_storage_host_ip }}
-                  CLOUD_STORAGE_DEPLOY_USER: ${{ steps.infra.outputs.cloud_storage_deploy_user }}
-                  CLOUD_STORAGE_DEPLOY_PATH: ${{ steps.infra.outputs.cloud_storage_deploy_path }}
-                  CLOUD_STORAGE_BOOTSTRAP_USER: ${{ steps.infra.outputs.cloud_storage_bootstrap_user }}
-                  CLOUD_STORAGE_GATEWAY: ${{ steps.infra.outputs.cloud_storage_gateway }}
-                  MONITORING_HOST_IP: ${{ steps.infra.outputs.monitoring_host_ip }}
-                  PLAYGROUND_HOST_IP: ${{ steps.infra.outputs.playground_host_ip }}
-                  DNS_HOST_IP: ${{ steps.infra.outputs.dns_host_ip }}
-                  DNS_DEPLOY_USER: ${{ steps.infra.outputs.dns_deploy_user }}
-                  DNS_BOOTSTRAP_USER: ${{ steps.infra.outputs.dns_bootstrap_user }}
-                  CLOUD_STORAGE_DEPLOY_SSH_KEY: ${{ secrets.CLOUD_STORAGE_DEPLOY_SSH_KEY }}
-                  ADGUARD_ADMIN_PASSWORD: ${{ secrets.ADGUARD_ADMIN_PASSWORD }}
-                  VM_ROOT_PASSWORD_HASH: ${{ secrets.VM_ROOT_PASSWORD_HASH }}
-                  PROXMOX_KNOWN_HOSTS: ${{ secrets.PROXMOX_KNOWN_HOSTS }}
-                  PROXMOX_HOST_KEY_FINGERPRINT: ${{ vars.PROXMOX_HOST_KEY_FINGERPRINT }}
-              run: |
-                  # shellcheck disable=SC2029
                   set -euo pipefail
                   source .github/versions.env
-                  export TERRAFORM_VERSION ANSIBLE_VERSION
-                  test -s ansible/inventory/proxmox.yml
-                  test -f ansible/cloud-storage.yml
-                  test -f ansible/dns.yml
-                  test -n "${PROXMOX_DEPLOY_USER}"
-                  test -n "${CLOUD_STORAGE_DEPLOY_PATH}"
-                  mkdir -p ~/.ssh
-                  bash scripts/proxmox-known-hosts.sh "${TS_PROXMOX_HOSTNAME}" ~/.ssh/known_hosts
-                  ssh_options=(-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes)
-                  if ! ssh "${ssh_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" true; then
-                      echo "::error::SSH to ${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME} failed. Verify that PROXMOX_DEPLOY_SSH_KEY is authorized."
-                      exit 1
-                  fi
-                  bootstrap_alpine_deploy() {
-                      local host=$1
-                      local gateway=$2
-                      local label=$3
-                      local deploy_user=$4
-                      local bootstrap_user=$5
-                      local known_hosts=
-                      for _ in $(seq 1 60); do
-                          # shellcheck disable=SC2029
-                          known_hosts=$(ssh "${ssh_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" \
-                              "ssh-keyscan -T 5 -H '${host}' 2>/dev/null" || true)
-                          if [[ -n "${known_hosts}" ]]; then
-                              printf '%s\n' "${known_hosts}" >> ~/.ssh/known_hosts
-                              break
-                          fi
-                          sleep 5
-                      done
-                      if [[ -z "${known_hosts}" ]]; then
-                          echo "::error::Unable to retrieve SSH host keys for the ${label} at ${host}."
-                          exit 1
-                      fi
-                      if ! ssh "${ssh_options[@]}" "${deploy_user}@${host}" 'sudo -n true' 2>/dev/null; then
-                          echo "Waiting for cloud-init to finish on ${host}."
-                          local cloud_init_ready=false
-                          for _ in $(seq 1 60); do
-                              if timeout 300 ssh "${ssh_options[@]}" \
-                                  "${bootstrap_user}@${host}" \
-                                  'doas cloud-init status --wait >/dev/null 2>&1 || true' 2>/dev/null; then
-                                  cloud_init_ready=true
-                                  break
-                              fi
-                              sleep 5
-                          done
-                          if [[ "${cloud_init_ready}" != true ]]; then
-                              echo "::error::Unable to reach ${bootstrap_user}@${host} or wait for cloud-init."
-                              exit 1
-                          fi
-                          echo "Bootstrapping ${deploy_user} via ${bootstrap_user} on ${host}."
-                          local deploy_public_key
-                          deploy_public_key=$(ssh-keygen -y -f <(printf '%s\n' "${CLOUD_STORAGE_DEPLOY_SSH_KEY}"))
-                          local bootstrap_script
-                          bootstrap_script=$(
-                              printf '%s\n' \
-                                  'set -e' \
-                                  "printf 'nameserver ${gateway}\nnameserver 1.1.1.1\n' > /etc/resolv.conf" \
-                                  'attempt=0' \
-                                  'until apk add --no-cache --no-progress sudo; do' \
-                                  '    attempt=$((attempt + 1))' \
-                                  '    if [ "${attempt}" -ge 30 ]; then' \
-                                  '        echo "apk is still locked after ${attempt} attempts" >&2' \
-                                  '        exit 1' \
-                                  '    fi' \
-                                  '    echo "Waiting for the apk database lock..." >&2' \
-                                  '    sleep 5' \
-                                  'done' \
-                                  "addgroup ${deploy_user} 2>/dev/null || true" \
-                                  "adduser -D -G ${deploy_user} -s /bin/ash ${deploy_user} 2>/dev/null || true" \
-                                  "addgroup ${deploy_user} wheel 2>/dev/null || true" \
-                                  "usermod -p '*' ${deploy_user}" \
-                                  "install -d -m 0700 -o ${deploy_user} -g ${deploy_user} /home/${deploy_user}/.ssh" \
-                                  "printf '%s\n' '${deploy_public_key}' > /home/${deploy_user}/.ssh/authorized_keys" \
-                                  "chown ${deploy_user}:${deploy_user} /home/${deploy_user}/.ssh/authorized_keys" \
-                                  "chmod 0600 /home/${deploy_user}/.ssh/authorized_keys" \
-                                  "printf '%s ALL=(ALL) NOPASSWD: ALL\n' ${deploy_user} > /etc/sudoers.d/90-deploy" \
-                                  'chmod 0440 /etc/sudoers.d/90-deploy'
-                          )
-                          ssh "${ssh_options[@]}" "${bootstrap_user}@${host}" "doas sh -s" <<< "${bootstrap_script}"
-                      fi
-                  }
-                  bootstrap_alpine_deploy "${CLOUD_STORAGE_HOST_IP}" "${CLOUD_STORAGE_GATEWAY}" "Cloud Storage VM" \
-                      "${CLOUD_STORAGE_DEPLOY_USER}" "${CLOUD_STORAGE_BOOTSTRAP_USER}"
-                  python -m pip install "ansible==${ANSIBLE_VERSION}" passlib bcrypt
-                  ansible-inventory -i ansible/inventory/proxmox.yml --graph cloud_storage_hosts
-                  ansible cloud_storage_hosts -i ansible/inventory/proxmox.yml --list-hosts
-                  ansible_common_args=(--ssh-common-args="-o ProxyJump=${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}")
-                  ansible cloud_storage_hosts -i ansible/inventory/proxmox.yml -m wait_for_connection \
-                      -a 'timeout=300' "${ansible_common_args[@]}"
-                  ansible cloud_storage_hosts -i ansible/inventory/proxmox.yml -m command \
-                      -a 'cloud-init status --wait' "${ansible_common_args[@]}" || true
-                  ansible cloud_storage_hosts -i ansible/inventory/proxmox.yml -m command \
-                      -a 'cloud-init status --long' "${ansible_common_args[@]}" || true
-                  ansible-playbook -i ansible/inventory/proxmox.yml --limit cloud_storage_hosts \
-                      "${ansible_common_args[@]}" ansible/cloud-storage.yml
-                  # Monitoring LXC: Grafana, Prometheus, and Uptime Kuma in Docker.
-                  monitoring_known_hosts=
-                  for _ in $(seq 1 60); do
-                      monitoring_known_hosts=$(ssh "${ssh_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" \
-                          "ssh-keyscan -T 5 -H '${MONITORING_HOST_IP}' 2>/dev/null" || true)
-                      if [[ -n "${monitoring_known_hosts}" ]]; then
-                          printf '%s\n' "${monitoring_known_hosts}" >> ~/.ssh/known_hosts
-                          break
-                      fi
-                      sleep 5
-                  done
-                  ansible monitoring_hosts -i ansible/inventory/proxmox.yml -m wait_for_connection \
-                      -a 'timeout=300' "${ansible_common_args[@]}"
-                  ansible-playbook -i ansible/inventory/proxmox.yml --limit monitoring_hosts \
-                      "${ansible_common_args[@]}" ansible/monitoring.yml
-                  # Standalone playground VM: install Docker. Reachable via the same jump host.
-                  for _ in $(seq 1 60); do
-                      playground_known_hosts=$(ssh "${ssh_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" \
-                          "ssh-keyscan -T 5 -H '${PLAYGROUND_HOST_IP}' 2>/dev/null" || true)
-                      if [[ -n "${playground_known_hosts}" ]]; then
-                          printf '%s\n' "${playground_known_hosts}" >> ~/.ssh/known_hosts
-                          break
-                      fi
-                      sleep 5
-                  done
-                  ansible playground_hosts -i ansible/inventory/proxmox.yml -m wait_for_connection \
-                      -a 'timeout=300' "${ansible_common_args[@]}"
-                  ansible-playbook -i ansible/inventory/proxmox.yml --limit playground_hosts \
-                      "${ansible_common_args[@]}" ansible/playground.yml
-                  # Internal DNS and ingress VM: AdGuard Home plus Traefik.
-                  if [[ -n "${ADGUARD_ADMIN_PASSWORD}" ]]; then
-                      bootstrap_alpine_deploy "${DNS_HOST_IP}" "${CLOUD_STORAGE_GATEWAY}" "DNS VM" \
-                          "${DNS_DEPLOY_USER}" "${DNS_BOOTSTRAP_USER}"
-                      ansible dns_hosts -i ansible/inventory/proxmox.yml -m wait_for_connection \
-                          -a 'timeout=300' "${ansible_common_args[@]}"
-                      ansible dns_hosts -i ansible/inventory/proxmox.yml -m command \
-                          -a 'cloud-init status --wait' "${ansible_common_args[@]}" || true
-                      ansible dns_hosts -i ansible/inventory/proxmox.yml -m command \
-                          -a 'cloud-init status --long' "${ansible_common_args[@]}" || true
-                      ansible-playbook -i ansible/inventory/proxmox.yml --limit dns_hosts \
-                          "${ansible_common_args[@]}" ansible/dns.yml
-                  else
-                      echo "::warning::ADGUARD_ADMIN_PASSWORD is not set; skipping the DNS VM configuration."
-                  fi
-
-    docker:
-        name: "4. Deploy Docker Workloads"
-        timeout-minutes: 30
-        needs: [detect-changes, ansible]
-        environment: prod
-        if: |
-            always() &&
-            (
-                needs.ansible.result == 'success' ||
-                (
-                    needs.detect-changes.outputs.ansible != 'true' &&
-                    needs.detect-changes.outputs.terraform != 'true' &&
-                    needs.detect-changes.outputs.force_deploy != 'true' &&
-                    needs.ansible.result == 'skipped'
-                )
-            ) &&
-            (
-                needs.detect-changes.outputs.docker == 'true' ||
-                needs.detect-changes.outputs.ansible == 'true' ||
-                needs.detect-changes.outputs.terraform == 'true' ||
-                needs.detect-changes.outputs.force_deploy == 'true'
-            )
-        runs-on: ubuntu-latest
-        steps:
-            - name: "Checkout"
-              uses: actions/checkout@v7.0.1
-            - name: "Connect to Tailscale"
-              uses: tailscale/github-action@v4.4.0
+                  test -n "${PYTHON_VERSION}"
+                  test -n "${ANSIBLE_VERSION}"
+                  test -n "${SOPS_VERSION}"
+                  {
+                      echo "python_version=${PYTHON_VERSION}"
+                      echo "ansible_version=${ANSIBLE_VERSION}"
+                      echo "sops_version=${SOPS_VERSION}"
+                  } >> "$GITHUB_OUTPUT"
+            - name: "Setup Ansible"
+              uses: ./.github/actions/setup-ansible
               with:
-                  oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-                  oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-                  tags: tag:proxmox-ci
-            - name: "Setup SSH Agent"
-              uses: webfactory/ssh-agent@v0.10.0
+                  python-version: ${{ steps.versions.outputs.python_version }}
+                  ansible-version: ${{ steps.versions.outputs.ansible_version }}
+            - name: "Load secrets"
+              id: secrets
+              uses: ./.github/actions/load-secrets
               with:
-                  ssh-private-key: |
-                      ${{ secrets.PROXMOX_DEPLOY_SSH_KEY }}
-                      ${{ secrets.CLOUD_STORAGE_DEPLOY_SSH_KEY }}
-            - name: "Resolve infrastructure configuration"
+                  sops-version: ${{ steps.versions.outputs.sops_version }}
+            - name: "Connect to Proxmox"
+              uses: ./.github/actions/connect-proxmox
+              with:
+                  tailscale-client-id: ${{ steps.secrets.outputs.tailscale_client_id }}
+                  tailscale-client-secret: ${{ steps.secrets.outputs.tailscale_client_secret }}
+                  host: ${{ steps.secrets.outputs.proxmox_host }}
+                  deploy-user: ${{ steps.secrets.outputs.proxmox_deploy_user }}
+            - name: "Resolve guest settings"
               id: infra
               run: |
                   set -euo pipefail
-                  echo "proxmox_deploy_user=$(yq '.access.deploy_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_host_ip=$(yq '.cloud_storage.network.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_deploy_path=$(yq '.cloud_storage.deploy.path' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "cloud_storage_deploy_user=$(yq '.access.deploy_user' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "dns_host_ip=$(yq '.dns.ip' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "dns_deploy_path=$(yq '.dns.deploy.path' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "dns_data_path=$(yq '.dns.data_path' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-                  echo "dns_acme_email=$(yq '.dns.acme_email' config/infra.yaml)" >> "$GITHUB_OUTPUT"
-            - name: "Deploy Compose Stacks via Remote Host"
+                  python - <<'PY'
+                  import os
+                  import yaml
+
+                  with open("config/infra.yaml", encoding="utf-8") as source:
+                      config = yaml.safe_load(source)
+                  values = {
+                      "cloud_storage_host_ip": config["cloud_storage"]["network"]["ip"],
+                      "cloud_storage_gateway": config["cloud_storage"]["network"]["gateway"],
+                      "cloud_storage_bootstrap_user": config["cloud_storage"]["bootstrap_user"],
+                      "dns_host_ip": config["dns"]["ip"],
+                      "dns_bootstrap_user": config["dns"]["bootstrap_user"],
+                      "monitoring_host_ip": config["monitoring"]["ip"],
+                      "playground_host_ip": config["playground"]["ip"],
+                  }
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                      for name, value in values.items():
+                          if not value:
+                              raise SystemExit(f"config/infra.yaml has no value for {name}")
+                          output.write(f"{name}={value}\n")
+                  PY
+            - name: "Run Ansible and Compose deployments"
               env:
-                  PROXMOX_DEPLOY_USER: ${{ steps.infra.outputs.proxmox_deploy_user }}
+                  ANSIBLE_HOST_KEY_CHECKING: "true"
+                  PROXMOX_HOST: ${{ steps.secrets.outputs.proxmox_host }}
+                  PROXMOX_DEPLOY_USER: ${{ steps.secrets.outputs.proxmox_deploy_user }}
                   CLOUD_STORAGE_HOST_IP: ${{ steps.infra.outputs.cloud_storage_host_ip }}
-                  CLOUD_STORAGE_DEPLOY_PATH: ${{ steps.infra.outputs.cloud_storage_deploy_path }}
-                  CLOUD_STORAGE_DEPLOY_USER: ${{ steps.infra.outputs.cloud_storage_deploy_user }}
+                  CLOUD_STORAGE_GATEWAY: ${{ steps.infra.outputs.cloud_storage_gateway }}
+                  CLOUD_STORAGE_BOOTSTRAP_USER: ${{ steps.infra.outputs.cloud_storage_bootstrap_user }}
                   DNS_HOST_IP: ${{ steps.infra.outputs.dns_host_ip }}
-                  DNS_DEPLOY_PATH: ${{ steps.infra.outputs.dns_deploy_path }}
-                  DNS_DATA_PATH: ${{ steps.infra.outputs.dns_data_path }}
-                  DNS_ACME_EMAIL: ${{ steps.infra.outputs.dns_acme_email }}
-                  CF_DNS_API_TOKEN: ${{ secrets.CF_DNS_API_TOKEN }}
-                  ADGUARD_ADMIN_PASSWORD: ${{ secrets.ADGUARD_ADMIN_PASSWORD }}
-                  TS_PROXMOX_HOSTNAME: ${{ vars.TS_PROXMOX_HOSTNAME }}
-                  PROXMOX_KNOWN_HOSTS: ${{ secrets.PROXMOX_KNOWN_HOSTS }}
-                  PROXMOX_HOST_KEY_FINGERPRINT: ${{ vars.PROXMOX_HOST_KEY_FINGERPRINT }}
+                  DNS_BOOTSTRAP_USER: ${{ steps.infra.outputs.dns_bootstrap_user }}
+                  MONITORING_HOST_IP: ${{ steps.infra.outputs.monitoring_host_ip }}
+                  PLAYGROUND_HOST_IP: ${{ steps.infra.outputs.playground_host_ip }}
               run: |
-                  # shellcheck disable=SC2029
                   set -euo pipefail
-                  test -d docker/cloud-storage
-                  test -d docker/dns
-                  test -n "${PROXMOX_DEPLOY_USER}"
-                  test -n "${CLOUD_STORAGE_DEPLOY_USER}"
-                  test -n "${CLOUD_STORAGE_HOST_IP}"
-                  test -n "${CLOUD_STORAGE_DEPLOY_PATH}"
-                  mkdir -p ~/.ssh
-                  bash scripts/proxmox-known-hosts.sh "${TS_PROXMOX_HOSTNAME}" ~/.ssh/known_hosts
-                  jump_options=(-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes)
-                  if ! ssh "${jump_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" true; then
-                      echo "::error::SSH to ${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME} failed. Verify that PROXMOX_DEPLOY_SSH_KEY is authorized."
-                      exit 1
-                  fi
-                  cloud_storage_known_hosts=
-                  for _ in $(seq 1 60); do
-                      # shellcheck disable=SC2029
-                      cloud_storage_known_hosts=$(ssh "${jump_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" \
-                          "ssh-keyscan -T 5 -H '${CLOUD_STORAGE_HOST_IP}' 2>/dev/null" || true)
-                      if [[ -n "${cloud_storage_known_hosts}" ]]; then
-                          printf '%s\n' "${cloud_storage_known_hosts}" >> ~/.ssh/known_hosts
-                          break
-                      fi
-                      sleep 5
-                  done
-                  if [[ -z "${cloud_storage_known_hosts}" ]]; then
-                      echo "::error::Unable to retrieve SSH host keys for the Cloud Storage VM at ${CLOUD_STORAGE_HOST_IP}."
-                      exit 1
-                  fi
-                  ssh_options=(-o "ProxyJump=${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" -o BatchMode=yes -o StrictHostKeyChecking=yes)
-                  # shellcheck disable=SC2029
-                  ssh "${ssh_options[@]}" "${CLOUD_STORAGE_DEPLOY_USER}@${CLOUD_STORAGE_HOST_IP}" "mkdir -p '${CLOUD_STORAGE_DEPLOY_PATH}'"
-                  rsync -az --delete -e "ssh ${ssh_options[*]}" docker/cloud-storage/ "${CLOUD_STORAGE_DEPLOY_USER}@${CLOUD_STORAGE_HOST_IP}:${CLOUD_STORAGE_DEPLOY_PATH}/"
-                  # shellcheck disable=SC2029
-                  ssh "${ssh_options[@]}" "${CLOUD_STORAGE_DEPLOY_USER}@${CLOUD_STORAGE_HOST_IP}" \
-                  "cd '${CLOUD_STORAGE_DEPLOY_PATH}' && docker compose pull && docker compose up -d --remove-orphans --wait && docker compose ps"
-                  # Internal DNS and ingress stack: AdGuard Home plus Traefik.
-                  if [[ -n "${CF_DNS_API_TOKEN}" && -n "${ADGUARD_ADMIN_PASSWORD}" ]]; then
-                      dns_known_hosts=
-                      for _ in $(seq 1 60); do
-                          # shellcheck disable=SC2029
-                          dns_known_hosts=$(ssh "${jump_options[@]}" "${PROXMOX_DEPLOY_USER}@${TS_PROXMOX_HOSTNAME}" \
-                              "ssh-keyscan -T 5 -H '${DNS_HOST_IP}' 2>/dev/null" || true)
-                          if [[ -n "${dns_known_hosts}" ]]; then
-                              printf '%s\n' "${dns_known_hosts}" >> ~/.ssh/known_hosts
-                              break
-                          fi
-                          sleep 5
-                      done
-                      if [[ -z "${dns_known_hosts}" ]]; then
-                          echo "::error::Unable to retrieve SSH host keys for the DNS VM at ${DNS_HOST_IP}."
-                          exit 1
-                      fi
-                      # shellcheck disable=SC2029
-                      ssh "${ssh_options[@]}" "${CLOUD_STORAGE_DEPLOY_USER}@${DNS_HOST_IP}" \
-                          "mkdir -p '${DNS_DEPLOY_PATH}' '${DNS_DATA_PATH}/adguard/conf'"
-                      rsync -az --delete -e "ssh ${ssh_options[*]}" docker/dns/ "${CLOUD_STORAGE_DEPLOY_USER}@${DNS_HOST_IP}:${DNS_DEPLOY_PATH}/"
-                      printf 'CF_DNS_API_TOKEN=%s\nACME_EMAIL=%s\nDNS_DATA_PATH=%s\n' \
-                          "${CF_DNS_API_TOKEN}" "${DNS_ACME_EMAIL}" "${DNS_DATA_PATH}" |
-                          ssh "${ssh_options[@]}" "${CLOUD_STORAGE_DEPLOY_USER}@${DNS_HOST_IP}" \
-                              "umask 077 && cat > '${DNS_DEPLOY_PATH}/.env'"
-                      # shellcheck disable=SC2029
-                      ssh "${ssh_options[@]}" "${CLOUD_STORAGE_DEPLOY_USER}@${DNS_HOST_IP}" \
-                          "cd '${DNS_DEPLOY_PATH}' && docker compose pull && docker compose up -d --remove-orphans --wait && docker compose restart adguardhome && docker compose ps"
-                  else
-                      echo "::warning::CF_DNS_API_TOKEN or ADGUARD_ADMIN_PASSWORD is not set; skipping the DNS stack."
-                  fi
+                  test -s ansible/inventory/proxmox.yml
+                  test -f ansible/cloud-storage.yml
+                  test -f ansible/monitoring.yml
+                  test -f ansible/playground.yml
+                  test -f ansible/dns.yml
+
+                  bash scripts/bootstrap-alpine-deploy.sh \
+                      "${CLOUD_STORAGE_HOST_IP}" "${CLOUD_STORAGE_GATEWAY}" \
+                      "Cloud Storage VM" "${PROXMOX_DEPLOY_USER}" "${CLOUD_STORAGE_BOOTSTRAP_USER}"
+                  ansible_common_args=(--ssh-common-args="-o ProxyJump=${PROXMOX_DEPLOY_USER}@${PROXMOX_HOST}")
+                  ansible cloud_storage_hosts -i ansible/inventory/proxmox.yml \
+                      -m wait_for_connection -a 'timeout=300' "${ansible_common_args[@]}"
+                  ansible-playbook -i ansible/inventory/proxmox.yml --limit cloud_storage_hosts \
+                      "${ansible_common_args[@]}" ansible/cloud-storage.yml
+
+                  bash scripts/wait-for-proxmox-guest-key.sh \
+                      "${MONITORING_HOST_IP}" "Monitoring LXC" 300
+                  ansible monitoring_hosts -i ansible/inventory/proxmox.yml \
+                      -m wait_for_connection -a 'timeout=300' "${ansible_common_args[@]}"
+                  ansible-playbook -i ansible/inventory/proxmox.yml --limit monitoring_hosts \
+                      "${ansible_common_args[@]}" ansible/monitoring.yml
+
+                  bash scripts/wait-for-proxmox-guest-key.sh \
+                      "${PLAYGROUND_HOST_IP}" "Playground VM" 300
+                  ansible playground_hosts -i ansible/inventory/proxmox.yml \
+                      -m wait_for_connection -a 'timeout=300' "${ansible_common_args[@]}"
+                  ansible-playbook -i ansible/inventory/proxmox.yml --limit playground_hosts \
+                      "${ansible_common_args[@]}" ansible/playground.yml
+
+                  bash scripts/bootstrap-alpine-deploy.sh \
+                      "${DNS_HOST_IP}" "${CLOUD_STORAGE_GATEWAY}" \
+                      "DNS VM" "${PROXMOX_DEPLOY_USER}" "${DNS_BOOTSTRAP_USER}"
+                  ansible dns_hosts -i ansible/inventory/proxmox.yml \
+                      -m wait_for_connection -a 'timeout=300' "${ansible_common_args[@]}"
+                  ansible-playbook -i ansible/inventory/proxmox.yml --limit dns_hosts \
+                      "${ansible_common_args[@]}" ansible/dns.yml

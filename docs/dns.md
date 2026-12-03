@@ -63,30 +63,27 @@ Create the token:
    GitHub Actions egress if you want; leave empty if unsure.
 8. **Continue to summary → Create Token.** Copy the token value. It is shown once.
 
-Store it as a GitHub repository secret named **`CF_DNS_API_TOKEN`**:
+Store it in the SOPS-encrypted `config/secrets.enc.yaml` as `cf_dns_api_token`:
 
 ```bash
-gh secret set CF_DNS_API_TOKEN --repo fofola1/homelab_devops --app actions --body 'PASTE_TOKEN_HERE'
+sops config/secrets.enc.yaml
 ```
 
-The CD workflow passes it to Traefik as `CLOUDFLARE_DNS_API_TOKEN` (Traefik's Cloudflare provider name); the GitHub secret is `CF_DNS_API_TOKEN`. It is **not** written
-to the VM in plaintext other than in the generated `.env` in the deployment
-directory on the DNS VM (mode `0600`) and in Traefik's environment. Revoke it in
-Cloudflare at any time; redeploy after creating a new one.
+The CD workflow decrypts the value at runtime and passes it to Traefik as `CLOUDFLARE_DNS_API_TOKEN` (Traefik's Cloudflare provider name). It is written to the generated `.env` in the deployment directory on the DNS VM (mode `0600`) and supplied to Traefik. Revoke it in Cloudflare at any time, update the encrypted value, and redeploy.
 
 ### 2. AdGuard Home admin password
 
-Add a strong password as the GitHub repository secret **`ADGUARD_ADMIN_PASSWORD`**:
+Set a strong password as `adguard_admin_password` in the SOPS-encrypted `config/secrets.enc.yaml`:
 
 ```bash
-gh secret set ADGUARD_ADMIN_PASSWORD --repo fofola1/homelab_devops --app actions --body 'PASTE_PASSWORD_HERE'
+sops config/secrets.enc.yaml
 ```
 
 The admin user is `admin`. Log in at `https://adguard.home.rehacek.dev` or
 `http://10.10.10.33:3000`. Ansible renders the bcrypt hash into AdGuard's config
-on every run; the plaintext is not stored in the repository. (You asked for the
-password `FafA1149` for now; it is set as the secret, not committed. Change it
-later with `gh secret set` and re-run the Ansible stage.)
+on every run; the plaintext is not stored in the repository outside the
+encrypted SOPS file. If you have been using a password that appeared in older
+documentation, change it before deployment and replace the encrypted value.
 
 ### 3. LAN DNS: point clients at AdGuard
 
@@ -114,7 +111,7 @@ clients.
 
 `dns.acme_email` in `config/infra.yaml` (default `admin@rehacek.dev`) receives
 expiry notices. Let's Encrypt certificate issuance does not require a DNS record
-at that address. Change it and re-run the Docker stage.
+at that address. Change it and re-run the Ansible deploy job.
 
 ### 5. Access model
 
@@ -179,12 +176,12 @@ terminates TLS.
 
 ## Secrets reference
 
-| Secret | Used for |
+| Encrypted SOPS value | Used for |
 | --- | --- |
-| `CF_DNS_API_TOKEN` | Traefik Let's Encrypt DNS-01 via Cloudflare. |
-| `ADGUARD_ADMIN_PASSWORD` | AdGuard Home admin login; rendered as bcrypt. |
-| `CLOUD_STORAGE_DEPLOY_SSH_KEY` | Reused to access the DNS VM (same key injected by Terraform). |
-| `VM_ROOT_PASSWORD_HASH` | Root console password on the DNS VM. |
+| `cf_dns_api_token` | Traefik Let's Encrypt DNS-01 via Cloudflare. |
+| `adguard_admin_password` | AdGuard Home admin login; rendered as bcrypt. |
+| `cloud_storage_deploy_ssh_key` | Reused to access the DNS VM (same key injected by Terraform). |
+| `vm_root_password_hash` | Root console password on the DNS VM. |
 
 Settings in `config/infra.yaml` (`dns` block): `id`, `name`, `datastore`,
 `bootstrap_user`, `ip`, `cpu_cores`, `memory_mb`, `disk_gb`, `deploy.path`,

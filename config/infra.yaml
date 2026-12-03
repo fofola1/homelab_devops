@@ -19,6 +19,10 @@ access:
 
 proxmox:
   node: "nas"
+  # Proxmox host address used by the Terraform provider and the Ansible jump
+  # host. It is the Tailscale address of the node, so CI can reach it without
+  # exposing the API on the public internet.
+  host: "100.119.238.101"
   zfs:
     # Data pool created by ./prepare-proxmox.sh. The setup wipes these drives.
     # Use "raidz1" (one-drive redundancy), "mirror", or "none" for a single

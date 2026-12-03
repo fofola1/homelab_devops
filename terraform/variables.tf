@@ -1,26 +1,6 @@
-variable "proxmox_api_url" {
-  type = string
-}
-
-variable "proxmox_api_token" {
-  type      = string
-  sensitive = true
-}
-
 variable "proxmox_tls_insecure" {
   type    = bool
   default = true
-}
-
-variable "template" {
-  type = object({
-    name                     = string
-    vm_id                    = number
-    image_url                = string
-    image_file_name          = string
-    image_checksum           = optional(string)
-    image_checksum_algorithm = optional(string)
-  })
 }
 
 variable "vm_name" {
@@ -46,13 +26,4 @@ variable "vm_disk_gb" {
 variable "vm_network_bridge" {
   type    = string
   default = "vmbr0"
-}
-
-variable "vm_deploy_ssh_public_key" {
-  type = string
-}
-
-variable "vm_deploy_password" {
-  type      = string
-  sensitive = true
 }

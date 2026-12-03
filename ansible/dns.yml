@@ -8,11 +8,14 @@
     - ../config/infra.yaml
 
   vars:
-    adguard_admin_password: "{{ lookup('env', 'ADGUARD_ADMIN_PASSWORD') }}"
+    # Decrypted on the controller only; never written to the repository.
+    secrets: "{{ lookup('community.sops.sops', playbook_dir ~ '/../config/secrets.enc.yaml') | from_yaml }}"
+    adguard_admin_password: "{{ secrets.adguard_admin_password }}"
 
   pre_tasks:
-    - name: Wait for cloud-init to finish
-      ansible.builtin.command: cloud-init status --wait
+    - name: Wait up to five minutes for cloud-init
+      ansible.builtin.command:
+        cmd: timeout 300 cloud-init status --wait
       changed_when: false
       failed_when: false
 
@@ -36,7 +39,7 @@
           - dns.ip | length > 0
           - access.admin_user | length > 0
           - access.deploy_user | length > 0
-          - lookup('env', 'ADGUARD_ADMIN_PASSWORD') | length >= 8
+          - adguard_admin_password | length >= 8
           - query('fileglob', playbook_dir + '/../' + access.admin_authorized_keys_dir + '/*.pub') | length > 0
         fail_msg: >-
           The DNS deployment paths, domain, address, access users, AdGuard
@@ -49,8 +52,9 @@
     - name: Set the root console password
       ansible.builtin.user:
         name: root
-        password: "{{ lookup('env', 'VM_ROOT_PASSWORD_HASH') }}"
-      when: lookup('env', 'VM_ROOT_PASSWORD_HASH') | length > 0
+        password: "{{ secrets.vm_root_password_hash }}"
+      when: secrets.vm_root_password_hash | length > 0
+      no_log: true
 
     - name: Inspect the VM network configuration
       ansible.builtin.command:
@@ -206,6 +210,8 @@
         owner: "65534"
         group: "65534"
         mode: "0600"
+      notify: Restart AdGuard Home
+      no_log: true
 
     - name: Create the SSH configuration directory
       ansible.builtin.file:
@@ -247,8 +253,44 @@
       ansible.builtin.command: docker compose version
       changed_when: false
 
+    - name: Copy the DNS compose stack
+      ansible.builtin.copy:
+        src: ../docker/dns/
+        dest: "{{ dns.deploy.path }}/"
+        owner: "{{ access.deploy_user }}"
+        group: "{{ access.deploy_user }}"
+        mode: preserve
+
+    - name: Write the DNS compose environment file
+      ansible.builtin.copy:
+        dest: "{{ dns.deploy.path }}/.env"
+        owner: "{{ access.deploy_user }}"
+        group: "{{ access.deploy_user }}"
+        mode: "0600"
+        content: |
+          CF_DNS_API_TOKEN={{ secrets.cf_dns_api_token }}
+          ACME_EMAIL={{ dns.acme_email }}
+          DNS_DATA_PATH={{ dns.data_path }}
+      no_log: true
+
+    - name: Deploy the DNS compose stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ dns.deploy.path }}"
+        state: present
+        pull: always
+        remove_orphans: true
+        wait: true
+        wait_timeout: 300
+
   handlers:
     - name: Reload sshd
       ansible.builtin.service:
         name: sshd
         state: reloaded
+
+    - name: Restart AdGuard Home
+      community.docker.docker_compose_v2:
+        project_src: "{{ dns.deploy.path }}"
+        services:
+          - adguardhome
+        state: restarted

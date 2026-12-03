@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fofola1/homelab_devops/config/infra.schema.json",
+  "title": "Proxmox infrastructure configuration",
+  "description": "Schema for config/infra.yaml, the committed source of truth for the on-prem infrastructure.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["access", "proxmox", "cloud_storage", "playground", "monitoring", "dns"],
+  "properties": {
+    "access": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["admin_user", "admin_authorized_keys_dir", "deploy_user", "deploy_api_user"],
+      "properties": {
+        "admin_user": { "$ref": "#/$defs/userName" },
+        "admin_authorized_keys_dir": { "type": "string", "minLength": 1 },
+        "deploy_user": { "$ref": "#/$defs/userName" },
+        "deploy_api_user": { "type": "string", "minLength": 1 }
+      }
+    },
+    "proxmox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node", "host"],
+      "properties": {
+        "node": { "type": "string", "minLength": 1 },
+        "host": { "type": "string", "minLength": 1 },
+        "zfs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "raid_level": { "enum": ["raidz1", "raidz2", "mirror", "none"] },
+            "drives": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^/dev/" },
+              "uniqueItems": true
+            }
+          }
+        }
+      }
+    },
+    "cloud_storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "template",
+        "bootstrap_user",
+        "id",
+        "datastore",
+        "image_datastore",
+        "network",
+        "deploy"
+      ],
+      "properties": {
+        "template": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "bootstrap_user": { "type": "string", "minLength": 1 },
+        "id": { "type": "integer", "minimum": 100, "maximum": 999999999 },
+        "datastore": { "type": "string", "minLength": 1 },
+        "image_datastore": { "type": "string", "minLength": 1 },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ip", "cidr", "gateway"],
+          "properties": {
+            "ip": { "type": "string", "format": "ipv4" },
+            "cidr": { "type": "integer", "minimum": 1, "maximum": 32 },
+            "gateway": { "type": "string", "format": "ipv4" }
+          }
+        },
+        "deploy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "properties": {
+            "path": { "type": "string", "pattern": "^/" }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "virtiofs_shares": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "playground": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "template_vm_id",
+        "ip",
+        "cpu_cores",
+        "memory_mb",
+        "disk_gb"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/vmId" },
+        "name": { "type": "string", "minLength": 1 },
+        "template_vm_id": { "$ref": "#/$defs/vmId" },
+        "ip": { "type": "string", "format": "ipv4" },
+        "cpu_cores": { "type": "integer", "minimum": 1 },
+        "memory_mb": { "type": "integer", "minimum": 512 },
+        "disk_gb": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "monitoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "datastore", "ip", "cpu_cores", "memory_mb", "disk_gb", "deploy"],
+      "properties": {
+        "id": { "$ref": "#/$defs/vmId" },
+        "name": { "type": "string", "minLength": 1 },
+        "datastore": { "type": "string", "minLength": 1 },
+        "ip": { "type": "string", "format": "ipv4" },
+        "cpu_cores": { "type": "integer", "minimum": 1 },
+        "memory_mb": { "type": "integer", "minimum": 512 },
+        "disk_gb": { "type": "integer", "minimum": 1 },
+        "deploy": { "$ref": "#/$defs/deployPath" }
+      }
+    },
+    "dns": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "datastore",
+        "bootstrap_user",
+        "ip",
+        "cpu_cores",
+        "memory_mb",
+        "disk_gb",
+        "deploy",
+        "data_path",
+        "domain",
+        "acme_email"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/vmId" },
+        "name": { "type": "string", "minLength": 1 },
+        "datastore": { "type": "string", "minLength": 1 },
+        "bootstrap_user": { "type": "string", "minLength": 1 },
+        "ip": { "type": "string", "format": "ipv4" },
+        "cpu_cores": { "type": "integer", "minimum": 1 },
+        "memory_mb": { "type": "integer", "minimum": 512 },
+        "disk_gb": { "type": "integer", "minimum": 1 },
+        "deploy": { "$ref": "#/$defs/deployPath" },
+        "data_path": { "type": "string", "pattern": "^/" },
+        "domain": { "type": "string", "minLength": 1 },
+        "acme_email": { "type": "string", "format": "email" }
+      }
+    }
+  },
+  "$defs": {
+    "userName": {
+      "type": "string",
+      "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
+    },
+    "vmId": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 999999999
+    },
+    "deployPath": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^/" }
+      }
+    }
+  }
+}

@@ -1,0 +1,127 @@
+name: "Load Secrets"
+description: "Decrypt config/secrets.enc.yaml with SOPS and export the values to the job environment."
+
+inputs:
+    sops-version:
+        description: "SOPS version to install; also used to decrypt the file."
+        required: true
+
+outputs:
+    tailscale_client_id:
+        description: "Tailscale OAuth client ID."
+        value: ${{ steps.export.outputs.tailscale_client_id }}
+    tailscale_client_secret:
+        description: "Tailscale OAuth client secret."
+        value: ${{ steps.export.outputs.tailscale_client_secret }}
+    proxmox_host:
+        description: "Proxmox host address from config/infra.yaml."
+        value: ${{ steps.export.outputs.proxmox_host }}
+    proxmox_deploy_user:
+        description: "Proxmox deploy user from config/infra.yaml."
+        value: ${{ steps.export.outputs.proxmox_deploy_user }}
+
+runs:
+    using: "composite"
+    steps:
+        - name: "Install YAML tools"
+          shell: bash
+          run: |
+              set -euo pipefail
+              source .github/versions.env
+              test -n "${YQ_VERSION}"
+              binary="${RUNNER_TEMP}/yq"
+              curl --fail --location --silent --show-error \
+                  --output "${binary}" \
+                  "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"
+              sudo install --mode 0755 "${binary}" /usr/local/bin/yq
+              yq --version
+        - name: "Install SOPS"
+          shell: bash
+          env:
+              SOPS_VERSION: ${{ inputs.sops-version }}
+          run: |
+              set -euo pipefail
+              test -n "${SOPS_VERSION}"
+              binary="${RUNNER_TEMP}/sops"
+              curl --fail --location --silent --show-error \
+                  --output "${binary}" \
+                  "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
+              sudo install --mode 0755 "${binary}" /usr/local/bin/sops
+              sops --version
+        # SOPS_AGE_KEY is inherited from the job environment; a malformed or
+        # missing key fails here instead of in the middle of a deployment.
+        - name: "Export secrets"
+          id: export
+          shell: bash
+          run: |
+              set -euo pipefail
+              test -n "${SOPS_AGE_KEY:-}" || {
+                  echo "::error::SOPS_AGE_KEY is not set."
+                  exit 1
+              }
+              test -f config/secrets.enc.yaml || {
+                  echo "::error::config/secrets.enc.yaml is missing."
+                  exit 1
+              }
+
+              secrets_file="${RUNNER_TEMP}/secrets.yaml"
+              (umask 077 && sops --decrypt --input-type yaml --output-type yaml \
+                  config/secrets.enc.yaml > "${secrets_file}")
+
+              read_secret() {
+                  local name=$1
+                  local value
+                  value=$(yq -r ".\"${name}\" // \"\"" "${secrets_file}")
+                  if [[ -z "${value}" ]]; then
+                      echo "::error::${name} is empty in config/secrets.enc.yaml."
+                      exit 1
+                  fi
+                  printf '%s\n' "${value}"
+              }
+
+              export_env() {
+                  local name=$1
+                  local value=$2
+                  echo "::add-mask::${value}"
+                  printf '%s=%s\n' "${name}" "${value}" >> "${GITHUB_ENV}"
+              }
+
+              export_plain() {
+                  printf '%s=%s\n' "$1" "$2" >> "${GITHUB_ENV}"
+              }
+
+              export_output() {
+                  local name=$1
+                  local value=$2
+                  echo "::add-mask::${value}"
+                  printf '%s=%s\n' "${name}" "${value}" >> "${GITHUB_OUTPUT}"
+              }
+
+              umask 077
+              read_secret proxmox_deploy_ssh_key > "${RUNNER_TEMP}/proxmox_deploy_key"
+              read_secret cloud_storage_deploy_ssh_key > "${RUNNER_TEMP}/cloud_storage_deploy_key"
+              chmod 600 "${RUNNER_TEMP}/proxmox_deploy_key" \
+                  "${RUNNER_TEMP}/cloud_storage_deploy_key"
+
+              export_env AWS_ACCESS_KEY_ID "$(read_secret terraform_s3_access_key_id)"
+              export_env AWS_SECRET_ACCESS_KEY "$(read_secret terraform_s3_secret_access_key)"
+              export_env PROXMOX_VE_API_TOKEN "$(read_secret proxmox_api_token_id)=$(read_secret proxmox_api_token_secret)"
+              export_env VM_ROOT_PASSWORD_HASH "$(read_secret vm_root_password_hash)"
+              export_env CF_DNS_API_TOKEN "$(read_secret cf_dns_api_token)"
+              export_env ADGUARD_ADMIN_PASSWORD "$(read_secret adguard_admin_password)"
+              export_plain PROXMOX_HOST_KEY_FINGERPRINT "$(read_secret proxmox_host_key_fingerprint)"
+              export_plain PROXMOX_HOST "$(yq -r '.proxmox.host' config/infra.yaml)"
+              export_plain PROXMOX_DEPLOY_USER "$(yq -r '.access.deploy_user' config/infra.yaml)"
+              export_plain PROXMOX_DEPLOY_SSH_KEY_FILE "${RUNNER_TEMP}/proxmox_deploy_key"
+              export_plain CLOUD_STORAGE_DEPLOY_SSH_KEY_FILE "${RUNNER_TEMP}/cloud_storage_deploy_key"
+
+              export_output tailscale_client_id "$(read_secret tailscale_oauth_client_id)"
+              export_output tailscale_client_secret "$(read_secret tailscale_oauth_secret)"
+              export_output proxmox_host "$(yq -r '.proxmox.host' config/infra.yaml)"
+              export_output proxmox_deploy_user "$(yq -r '.access.deploy_user' config/infra.yaml)"
+
+              eval "$(ssh-agent -s)" >/dev/null
+              ssh-add "${RUNNER_TEMP}/proxmox_deploy_key" "${RUNNER_TEMP}/cloud_storage_deploy_key" >/dev/null
+              export_plain SSH_AUTH_SOCK "${SSH_AUTH_SOCK}"
+
+              rm --force "${secrets_file}"
